@@ -483,25 +483,31 @@ impl swc_core::ecma::visit::Visit for BindingCollector<'_> {
     self.visit_pat(&param.pat);
   }
 
-  // A pattern's identifiers are bindings, not references, so they are not visited. Every
-  // expression inside the pattern is a reference: default values, computed keys and member
-  // expression targets, at any depth.
+  // Don't visit patterns (they're declarations, not references)
+  // But we need to visit default values in patterns
+  // (and computed keys and member expression targets), at any depth
   fn visit_pat(&mut self, pat: &Pat) {
     match pat {
       Pat::Assign(assign) => {
+        // First, visit the left side to handle nested patterns with defaults
         self.visit_pat(&assign.left);
+        // Then visit the default value (right side) to collect any usages within it
         assign.right.visit_with(self);
       }
       Pat::Object(obj) => {
+        // Visit computed property keys and default values in object pattern properties
         for prop in &obj.props {
           match prop {
             ObjectPatProp::KeyValue(kv) => {
+              // Visit computed property keys like { [key]: value }
               if let PropName::Computed(computed) = &kv.key {
                 computed.expr.visit_with(self);
               }
+              // Visit default values in nested patterns like { b: b = foo } or { b: { c = foo } }
               self.visit_pat(&kv.value);
             }
             ObjectPatProp::Assign(assign) => {
+              // Visit default values like { foo = defaultValue }
               if let Some(value) = &assign.value {
                 value.visit_with(self);
               }
@@ -518,6 +524,7 @@ impl swc_core::ecma::visit::Visit for BindingCollector<'_> {
       Pat::Rest(rest) => self.visit_pat(&rest.arg),
       // Member expression targets in assignment patterns: `[obj.prop] = value`
       Pat::Expr(expr) => expr.visit_with(self),
+      // Don't visit other children - patterns themselves are declarations not usages
       Pat::Ident(_) | Pat::Invalid(_) => {}
     }
   }
