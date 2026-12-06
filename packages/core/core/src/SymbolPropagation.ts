@@ -625,10 +625,12 @@ function propagateSymbolsDown(
     ...changedAssets,
     ...assetGroupsWithRemovedParents,
   ]);
-  let queue = new Set([setPop(unreachedAssets)]);
+  let popUnreachedAsset = createSetPopper(unreachedAssets);
+  let queue = new Set([popUnreachedAsset()]);
+  let popQueue = createSetPopper(queue);
 
   while (queue.size > 0) {
-    let queuedNodeId = setPop(queue);
+    let queuedNodeId = popQueue();
     unreachedAssets.delete(queuedNodeId);
 
     let outgoing = assetGraph.getNodeIdsConnectedFrom(queuedNodeId);
@@ -665,7 +667,7 @@ function propagateSymbolsDown(
     }
 
     if (queue.size === 0 && unreachedAssets.size > 0) {
-      queue.add(setPop(unreachedAssets));
+      queue.add(popUnreachedAsset());
     }
   }
 }
@@ -765,8 +767,9 @@ function propagateSymbolsUp(
   }
 
   let queue = dirtyDeps ?? changedDepsUsedSymbolsUpDirtyDownAssets;
+  let popQueue = createSetPopper(queue);
   while (queue.size > 0) {
-    let queuedNodeId = setPop(queue);
+    let queuedNodeId = popQueue();
     let node = nullthrows(assetGraph.getNode(queuedNodeId));
     if (node.type === 'asset') {
       let incoming = incomingDependencyNodesFromAsset(assetGraph, node.value);
@@ -868,10 +871,33 @@ function equalMap<K>(
   return true;
 }
 
-function setPop<T>(set: Set<T>): T {
-  let v = nullthrows(set.values().next().value);
-  set.delete(v);
-  return v;
+/**
+ * Returns a function that removes and returns the first entry of `set` in
+ * insertion order, the same entry as `set.values().next().value`.
+ *
+ * Creating a new iterator for every pop is O(n) once entries have been deleted
+ * from the front: deleted slots stay in the backing table until it is rehashed,
+ * and a new iterator scans past all of them. Draining a large Set that way is
+ * quadratic.
+ *
+ * Set iterators are live. They skip entries deleted after they were created and
+ * yield entries added later. Every entry before the iterator's position has been
+ * popped or deleted, and adding a value again appends it at the end, so the
+ * iterator's next entry is always the first entry of the Set. An iterator that
+ * has reported done stays done, so it is recreated then.
+ */
+export function createSetPopper<T>(set: Set<T>): () => T {
+  let iterator = set.values();
+  return () => {
+    let next = iterator.next();
+    if (next.done) {
+      iterator = set.values();
+      next = iterator.next();
+    }
+    let v = nullthrows(next.value);
+    set.delete(v);
+    return v;
+  };
 }
 
 function outgoingDependencyNodesFromAsset(
