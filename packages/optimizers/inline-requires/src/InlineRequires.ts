@@ -1,46 +1,45 @@
 import {Optimizer} from '@atlaspack/plugin';
-import {runInlineRequiresOptimizerAsync} from '@atlaspack/rust';
-import nullthrows from 'nullthrows';
+import {hashString, runInlineRequiresOptimizerAsync} from '@atlaspack/rust';
 import SourceMap from '@atlaspack/source-map';
 
-// @ts-expect-error TS7034
-let assetPublicIdsWithSideEffects = null;
+// Computed for the first bundle and shared by every bundle in the build.
+let assetPublicIdsWithSideEffects: Set<string> | null = null;
+// Without a cache key, the bundle config result (a Set with an id for every
+// side-effecting asset) is serialized for every bundle to compute its cache key.
+let assetPublicIdsWithSideEffectsKey = '';
 
 type BundleConfig = {
   assetPublicIdsWithSideEffects: Set<string>;
 };
 
 module.exports = new Optimizer<never, BundleConfig>({
-  loadBundleConfig({bundle, bundleGraph, tracer}): BundleConfig {
-    // @ts-expect-error TS7005
-    if (assetPublicIdsWithSideEffects !== null) {
-      // @ts-expect-error TS7005
-      return {assetPublicIdsWithSideEffects};
-    }
+  loadBundleConfig({bundle, bundleGraph, config, tracer}): BundleConfig {
+    if (assetPublicIdsWithSideEffects === null) {
+      let publicIds = new Set<string>();
 
-    assetPublicIdsWithSideEffects = new Set<string>();
+      if (bundle.env.shouldOptimize) {
+        const measurement = tracer.createMeasurement(
+          '@atlaspack/optimizer-inline-requires',
+          'generatePublicIdToAssetSideEffects',
+          bundle.name,
+        );
 
-    if (!bundle.env.shouldOptimize) {
-      return {assetPublicIdsWithSideEffects};
-    }
+        bundleGraph.traverse((node) => {
+          if (node.type === 'asset' && node.value.sideEffects) {
+            publicIds.add(bundleGraph.getAssetPublicId(node.value));
+          }
+        });
 
-    const measurement = tracer.createMeasurement(
-      '@atlaspack/optimizer-inline-requires',
-      'generatePublicIdToAssetSideEffects',
-      bundle.name,
-    );
-
-    bundleGraph.traverse((node) => {
-      if (node.type === 'asset' && node.value.sideEffects) {
-        const publicId = bundleGraph.getAssetPublicId(node.value);
-        // @ts-expect-error TS7005
-        let sideEffectsMap = nullthrows(assetPublicIdsWithSideEffects);
-        sideEffectsMap.add(publicId);
+        measurement && measurement.end();
       }
-    });
 
-    measurement && measurement.end();
+      assetPublicIdsWithSideEffects = publicIds;
+      assetPublicIdsWithSideEffectsKey = hashString(
+        Array.from(publicIds).join('\n'),
+      );
+    }
 
+    config.setCacheKey(assetPublicIdsWithSideEffectsKey);
     return {assetPublicIdsWithSideEffects};
   },
 
