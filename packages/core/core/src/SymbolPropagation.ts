@@ -629,6 +629,11 @@ function propagateSymbolsDown(
   let queue = new Set([popUnreachedAsset()]);
   let popQueue = createSetPopper(queue);
 
+  // An asset is revisited whenever one of its incoming dependencies changes, and a
+  // shared asset can have thousands of them. The graph's edges do not change during
+  // this traversal, so build each asset's incoming dependency list once.
+  let incomingDepsByAsset = new Map<NodeId, ReadonlyArray<DependencyNode>>();
+
   while (queue.size > 0) {
     let queuedNodeId = popQueue();
     unreachedAssets.delete(queuedNodeId);
@@ -641,11 +646,12 @@ function propagateSymbolsDown(
       wasNodeDirty = node.usedSymbolsDownDirty;
       node.usedSymbolsDownDirty = false;
     } else if (node.type === 'asset' && node.usedSymbolsDownDirty) {
-      visit(
-        node,
-        incomingDependencyNodesFromAsset(assetGraph, node.value),
-        dependencyNodesFromIds(assetGraph, outgoing),
-      );
+      let incoming = incomingDepsByAsset.get(queuedNodeId);
+      if (incoming == null) {
+        incoming = incomingDependencyNodesFromAsset(assetGraph, node.value);
+        incomingDepsByAsset.set(queuedNodeId, incoming);
+      }
+      visit(node, incoming, dependencyNodesFromIds(assetGraph, outgoing));
       node.usedSymbolsDownDirty = false;
     }
 
