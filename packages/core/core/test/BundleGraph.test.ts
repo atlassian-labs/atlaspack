@@ -1,5 +1,7 @@
 import assert from 'assert';
-import BundleGraph from '../src/BundleGraph';
+import BundleGraph, {bundleGraphEdgeTypes} from '../src/BundleGraph';
+import {ContentGraph} from '@atlaspack/graph';
+import {Hash, hashString} from '@atlaspack/rust';
 import {DEFAULT_ENV, DEFAULT_TARGETS} from './test-utils';
 import AssetGraph, {nodeFromAssetGroup} from '../src/AssetGraph';
 import {createAsset as _createAsset, AssetOptions} from '../src/assetUtils';
@@ -39,7 +41,232 @@ describe('BundleGraph', () => {
       ['296TI', '296TII'],
     );
   });
+
+  describe('getContentHash', () => {
+    it('hashes contained assets in entry order, then depth-first', () => {
+      let g = new ContentGraphBuilder();
+      let [a1, a2, a3, a4, a5, a6, a7] = [1, 2, 3, 4, 5, 6, 7].map((i) =>
+        g.asset(`a${i}`, i === 1 ? null : `h${i}`),
+      );
+      let [d1, d2, d3, d4, d5] = [1, 2, 3, 4, 5].map((i) =>
+        g.dependency(`d${i}`),
+      );
+      let bundle = g.bundle('b', ['a2', 'a1']);
+      g.edge(bundle, a1);
+      g.edge(bundle, a3);
+      g.edge(bundle, a2);
+      g.edge(a1, d1);
+      g.edge(d1, a4);
+      g.edge(a2, d2);
+      g.edge(a2, d5);
+      g.edge(d2, a4);
+      g.edge(a4, d3);
+      g.edge(d3, a5);
+      g.edge(a5, d4);
+      g.edge(d4, a6);
+      g.edge(d5, a7);
+      for (let node of [a1, a2, a3, a4, a6, a7, d1, d2, d3, d4]) {
+        g.edge(bundle, node, bundleGraphEdgeTypes.contains);
+      }
+
+      let bundleGraph = g.build();
+      let parts = ['p2:a2:h2', 'p4:a4:h4', 'p1:a1:', 'p3:a3:h3'];
+      let streamed = new Hash();
+      for (let part of parts) {
+        streamed.writeString(part);
+      }
+      let expected = streamed.finish();
+
+      assert.equal(hashString(parts.join('')), expected);
+      assert.equal(bundleGraph.getContentHash(g.bundles[0]), expected);
+      assert.equal(stockContentHash(bundleGraph, g.bundles[0]), expected);
+    });
+
+    it('matches the traverseAssets definition on random graphs', () => {
+      let random = mulberry32(0x5eed);
+      for (let round = 0; round < 300; round++) {
+        let g = randomGraph(random, round % 3 === 0 ? 3 : 30);
+        let bundleGraph = g.build();
+        let check = () => {
+          for (let bundle of g.bundles) {
+            assert.equal(
+              bundleGraph.getContentHash(bundle),
+              stockContentHash(bundleGraph, bundle),
+              `round ${round}, bundle ${bundle.id}`,
+            );
+          }
+        };
+        check();
+
+        // Grow the graph after the scratch arrays were sized, then hash again.
+        extendRandomGraph(random, g, 20);
+        bundleGraph._bundleContentHashes.clear();
+        check();
+      }
+    });
+
+    it('returns the cached hash until it is invalidated', () => {
+      let g = new ContentGraphBuilder();
+      let bundle = g.bundle('b', []);
+      let a1 = g.asset('a1', 'h1');
+      g.edge(bundle, a1);
+      g.edge(bundle, a1, bundleGraphEdgeTypes.contains);
+      let bundleGraph = g.build();
+
+      let first = bundleGraph.getContentHash(g.bundles[0]);
+      g.asset('a2', 'h2');
+      g.edge(bundle, g.graph.getNodeIdByContentKey('a2'));
+      g.edge(
+        bundle,
+        g.graph.getNodeIdByContentKey('a2'),
+        bundleGraphEdgeTypes.contains,
+      );
+      assert.equal(bundleGraph.getContentHash(g.bundles[0]), first);
+
+      bundleGraph._bundleContentHashes.delete('b');
+      assert.equal(
+        hashString('p1:a1:h1p2:a2:h2'),
+        bundleGraph.getContentHash(g.bundles[0]),
+      );
+    });
+  });
 });
+
+// The content hash as defined by traverseAssets: one streamed part per asset.
+function stockContentHash(bundleGraph: BundleGraph, bundle: any): string {
+  let hash = new Hash();
+  bundleGraph.traverseAssets(bundle, (asset) => {
+    hash.writeString(
+      [bundleGraph.getAssetPublicId(asset), asset.id, asset.outputHash].join(
+        ':',
+      ),
+    );
+  });
+  return hash.finish();
+}
+
+class ContentGraphBuilder {
+  graph: ContentGraph<any, number> = new ContentGraph();
+  publicIdByAssetId: Map<string, string> = new Map();
+  bundles: Array<any> = [];
+  assets: Array<number> = [];
+  dependencies: Array<number> = [];
+  others: Array<number> = [];
+
+  asset(id: string, outputHash: string | null | undefined): number {
+    this.publicIdByAssetId.set(id, 'p' + id.slice(1));
+    let nodeId = this.graph.addNodeByContentKey(id, {
+      id,
+      type: 'asset',
+      value: {id, outputHash},
+    });
+    this.assets.push(nodeId);
+    return nodeId;
+  }
+
+  dependency(id: string): number {
+    let nodeId = this.graph.addNodeByContentKey(id, {
+      id,
+      type: 'dependency',
+      value: {id},
+    });
+    this.dependencies.push(nodeId);
+    return nodeId;
+  }
+
+  bundleGroup(id: string): number {
+    let nodeId = this.graph.addNodeByContentKey(id, {
+      id,
+      type: 'bundle_group',
+      value: {},
+    });
+    this.others.push(nodeId);
+    return nodeId;
+  }
+
+  bundle(id: string, entryAssetIds: Array<string>): number {
+    let value = {id, entryAssetIds};
+    this.bundles.push(value);
+    return this.graph.addNodeByContentKey(id, {id, type: 'bundle', value});
+  }
+
+  edge(from: number, to: number, type: number = bundleGraphEdgeTypes.null) {
+    this.graph.addEdge(from, to, type);
+  }
+
+  build(): BundleGraph {
+    return new BundleGraph({
+      graph: this.graph,
+      publicIdByAssetId: this.publicIdByAssetId,
+      assetPublicIds: new Set(this.publicIdByAssetId.values()),
+      bundleContentHashes: new Map(),
+      conditions: new Map(),
+    });
+  }
+}
+
+function mulberry32(seed: number): () => number {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randomGraph(random: () => number, size: number): ContentGraphBuilder {
+  let g = new ContentGraphBuilder();
+  extendRandomGraph(random, g, size);
+  return g;
+}
+
+// Adds assets, dependencies, bundle groups and bundles, with edges that may form
+// cycles and may point back at nodes added earlier.
+function extendRandomGraph(
+  random: () => number,
+  g: ContentGraphBuilder,
+  size: number,
+) {
+  let pick = (list: Array<number>) => list[Math.floor(random() * list.length)];
+  let start = g.assets.length;
+  for (let i = 0; i < size; i++) {
+    let r = random();
+    let n = start + i;
+    g.asset(`a${n}`, r < 0.1 ? null : r < 0.2 ? undefined : `h${n}`);
+    g.dependency(`d${n}`);
+    if (random() < 0.2) {
+      g.bundleGroup(`g${n}`);
+    }
+  }
+  for (let i = 0; i < size * 2; i++) {
+    g.edge(pick(g.assets), pick(g.dependencies));
+    let target = random() < 0.1 && g.others.length ? g.others : g.assets;
+    g.edge(pick(g.dependencies), pick(target));
+    if (g.others.length) {
+      g.edge(pick(g.others), pick(g.assets));
+    }
+  }
+  for (let i = 0; i < Math.max(1, size / 6); i++) {
+    let bundle = g.bundle(`b${g.bundles.length}`, []);
+    let entryAssetIds = g.bundles[g.bundles.length - 1].entryAssetIds;
+    let roots = Math.floor(random() * 5);
+    for (let j = 0; j < roots; j++) {
+      let asset = pick(g.assets);
+      g.edge(bundle, asset);
+      if (random() < 0.6) {
+        entryAssetIds.push(g.graph.getNode(asset).id);
+      }
+    }
+    if (random() < 0.2) {
+      entryAssetIds.push('not-in-graph');
+    }
+    for (let node of [...g.assets, ...g.dependencies, ...g.others]) {
+      if (random() < 0.6) {
+        g.edge(bundle, node, bundleGraphEdgeTypes.contains);
+      }
+    }
+  }
+}
 
 function getAssets(bundleGraph: any) {
   let assets: Array<any> = [];
