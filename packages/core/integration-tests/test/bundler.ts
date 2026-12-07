@@ -3126,6 +3126,51 @@ describe('bundler', function () {
       ]);
     });
 
+    it('should make earlier parallel siblings available to async bundles of later ones', async () => {
+      await fsFixture(overlayFS, __dirname)`
+        ideal-graph-parallel-availability
+          index.html:
+            <script type="module" src="./first.js"></script>
+            <script type="module" src="./second.js"></script>
+          first.js:
+            import {shared} from './shared';
+            sideEffectNoop('first' + shared);
+          second.js:
+            export const openLazy = () => import('./lazy');
+          lazy.js:
+            import {shared} from './shared';
+            import {other} from './other';
+            export const lazy = shared + other;
+          other.js:
+            export const other = sideEffectNoop('other');
+          shared.js:
+            export const shared = sideEffectNoop('shared');
+          package.json:
+            {
+              "@atlaspack/bundler-default": {
+                "minBundleSize": 0
+              }
+            }
+          yarn.lock: {}
+      `;
+
+      let b = await bundle(
+        path.join(__dirname, 'ideal-graph-parallel-availability/index.html'),
+        {
+          mode: 'production',
+          defaultTargetOptions: {shouldScopeHoist: true, shouldOptimize: false},
+          inputFS: overlayFS,
+        },
+      );
+
+      assertBundles(b, [
+        {assets: ['index.html']},
+        {assets: ['first.js', 'shared.js']},
+        {assets: ['second.js', 'bundle-manifest.js', 'esm-js-loader.js']},
+        {assets: ['lazy.js', 'other.js']},
+      ]);
+    });
+
     // Generated module graphs with constants, shared modules, parallel scripts and
     // async cycles. Each digest pins the whole bundle layout: every bundle's assets
     // and the bundle groups that load it.
