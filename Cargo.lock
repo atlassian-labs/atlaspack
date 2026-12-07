@@ -954,6 +954,7 @@ dependencies = [
  "pretty_assertions",
  "regex",
  "rkyv 0.7.46",
+ "rustc-hash",
  "serde",
  "serde_json",
  "vlq",
