@@ -1,6 +1,6 @@
 import assert from 'assert';
 import {getAssetGraph} from '../../src/requests/AssetGraphRequestRust';
-import {createEnvironment} from '../../src/Environment';
+import {createEnvironment, getEnvironmentHash} from '../../src/Environment';
 import {fromEnvironmentId} from '../../src/EnvironmentManager';
 
 describe('AssetGraphRequestRust -> getAssetGraph', function () {
@@ -28,7 +28,147 @@ describe('AssetGraphRequestRust -> getAssetGraph', function () {
       libraryDepNodeId,
     ]);
   });
+
+  describe('environments', () => {
+    it('gives nodes with equal environments one shared object', () => {
+      let envs = [rustEnv(), rustEnv({outputFormat: 'esmodule'})];
+      let {assetGraph} = getAssetGraph(
+        getEnvGraph([0, 1, 0, 1, 1, 0].map((i) => envs[i])),
+      );
+      let nodeEnvs = getNodeEnvs(assetGraph);
+
+      assert.equal(nodeEnvs.length, 12);
+      assert.equal(new Set(nodeEnvs).size, 2);
+      for (let [i, env] of nodeEnvs.entries()) {
+        let input = envs[[0, 1, 0, 1, 1, 0][i >> 1]];
+        assert.deepEqual(env, {...input, id: getEnvironmentHash(input)});
+      }
+    });
+
+    it('keeps environments that differ only in loc apart, with the same id', () => {
+      let a = rustEnv({loc: null});
+      let b = rustEnv({
+        loc: {
+          filePath: '/package.json',
+          start: {line: 2, column: 3},
+          end: {line: 2, column: 9},
+        },
+      });
+      let {assetGraph} = getAssetGraph(getEnvGraph([a, b, a, b]));
+      let nodeEnvs = getNodeEnvs(assetGraph);
+
+      assert.equal(new Set(nodeEnvs).size, 2);
+      assert.deepEqual(nodeEnvs[0].loc, null);
+      assert.deepEqual(nodeEnvs[2].loc, b.loc);
+      assert.equal(nodeEnvs[0].id, getEnvironmentHash(a));
+      assert.equal(nodeEnvs[2].id, nodeEnvs[0].id);
+    });
+
+    it('shares objects exactly when the serialized environments are equal', () => {
+      let variants = [
+        rustEnv(),
+        rustEnv({outputFormat: 'esmodule'}),
+        rustEnv({shouldOptimize: true}),
+        rustEnv({context: 'node', engines: {node: '>= 24'}}),
+        rustEnv({sourceMap: null}),
+        rustEnv({customEnv: {A: '1'}}),
+      ];
+      // The id is memoised on a key without sourceMap and customEnv, so the
+      // last two take the id of whichever of 0, 4 and 5 comes first.
+      let idGroup = [0, 1, 2, 3, 0, 0];
+      let seed = 7;
+      let picks = Array.from({length: 200}, () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed % variants.length;
+      });
+      let {assetGraph} = getAssetGraph(
+        getEnvGraph(picks.map((i) => variants[i])),
+      );
+      let nodeEnvs = getNodeEnvs(assetGraph);
+
+      let groupId = new Map();
+      for (let pick of picks) {
+        if (!groupId.has(idGroup[pick])) {
+          groupId.set(idGroup[pick], getEnvironmentHash(variants[pick]));
+        }
+      }
+
+      assert.equal(nodeEnvs.length, picks.length * 2);
+      for (let i = 0; i < nodeEnvs.length; i++) {
+        let pick = picks[i >> 1];
+        assert.deepEqual(nodeEnvs[i], {
+          ...variants[pick],
+          id: groupId.get(idGroup[pick]),
+        });
+        for (let j = 0; j < i; j++) {
+          assert.equal(
+            nodeEnvs[i] === nodeEnvs[j],
+            picks[i >> 1] === picks[j >> 1],
+          );
+        }
+      }
+    });
+  });
 });
+
+function rustEnv(overrides: Record<string, unknown> = {}) {
+  let {id, ...env} = structuredClone(
+    fromEnvironmentId(
+      createEnvironment({
+        context: 'browser',
+        engines: {browsers: ['last 1 Chrome version']},
+        includeNodeModules: true,
+        isLibrary: false,
+        loc: null,
+        outputFormat: 'global',
+        shouldScopeHoist: true,
+        shouldOptimize: false,
+        sourceMap: {},
+        sourceType: 'module',
+      }),
+    ),
+  );
+  return JSON.parse(JSON.stringify({...env, ...overrides}));
+}
+
+// One asset and one dependency per env, in order: asset 0, dependency 0, ...
+function getEnvGraph(envs: Array<any>) {
+  let nodes: Array<unknown> = [{type: 'root'}];
+  let edges: Array<number> = [];
+  for (let [i, env] of envs.entries()) {
+    nodes.push({
+      type: 'asset',
+      value: {
+        id: `asset${i}`,
+        env,
+        filePath: `/a${i}.js`,
+        type: 'js',
+        meta: {},
+        symbols: null,
+      },
+    });
+    nodes.push({
+      type: 'dependency',
+      value: {
+        id: `dep${i}`,
+        dependency: {env, specifier: `./a${i + 1}`, symbols: null},
+      },
+      has_deferred: false,
+    });
+    edges.push(nodes.length - 2, nodes.length - 1);
+  }
+  return {edges, nodes: nodes.map((n) => JSON.stringify(n)), updates: []};
+}
+
+function getNodeEnvs(assetGraph: any): Array<any> {
+  let envs = [];
+  for (let node of assetGraph.nodes) {
+    if (node?.type === 'asset' || node?.type === 'dependency') {
+      envs.push(node.value.env);
+    }
+  }
+  return envs;
+}
 
 function getSerializedGraph() {
   let nodes = [
