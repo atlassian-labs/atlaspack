@@ -28,10 +28,85 @@ pub struct SourceMapInner {
   pub mapping_lines: Vec<MappingLine>,
 }
 
+/// Lookup index over a `Vec<String>` that holds no duplicates (all inserts go through
+/// `add_name`/`add_source`). It stores only u32 positions keyed by a string hash, so the
+/// strings are not stored twice. `indexed` is how many vector entries are in the index;
+/// `sync` catches up lazily and resets when the vector shrank (e.g. after `mem::take`).
+/// Lookups return the first position of an equal string, exactly like `iter().position()`.
+#[derive(Clone, Debug, Default)]
+struct StrIndex {
+  first: rustc_hash::FxHashMap<u64, u32>,
+  collisions: rustc_hash::FxHashMap<u64, Vec<u32>>,
+  indexed: usize,
+}
+
+impl StrIndex {
+  #[inline]
+  fn hash(s: &str) -> u64 {
+    use std::hash::Hasher;
+    let mut h = rustc_hash::FxHasher::default();
+    h.write(s.as_bytes());
+    h.write_u8(0xff);
+    h.finish()
+  }
+
+  fn clear(&mut self) {
+    self.first.clear();
+    self.collisions.clear();
+    self.indexed = 0;
+  }
+
+  fn is_complete(&self, v: &[String]) -> bool {
+    self.indexed == v.len()
+  }
+
+  fn find(&self, v: &[String], s: &str) -> Option<u32> {
+    let h = Self::hash(s);
+    let i = *self.first.get(&h)?;
+    if v[i as usize] == s {
+      return Some(i);
+    }
+    self
+      .collisions
+      .get(&h)?
+      .iter()
+      .copied()
+      .find(|&j| v[j as usize] == s)
+  }
+
+  fn insert_new(&mut self, s: &str, i: u32) {
+    let h = Self::hash(s);
+    match self.first.entry(h) {
+      std::collections::hash_map::Entry::Vacant(e) => {
+        e.insert(i);
+      }
+      std::collections::hash_map::Entry::Occupied(_) => {
+        self.collisions.entry(h).or_default().push(i);
+      }
+    }
+  }
+
+  fn sync(&mut self, v: &[String]) {
+    if v.len() < self.indexed {
+      self.clear();
+    }
+    while self.indexed < v.len() {
+      let i = self.indexed;
+      // Keep first-wins semantics even if the vector somehow holds duplicates.
+      if self.find(v, &v[i]).is_none() {
+        self.insert_new(&v[i], i as u32);
+      }
+      self.indexed += 1;
+    }
+  }
+}
+
 #[derive(Clone, Debug)]
 pub struct SourceMap {
   pub project_root: String,
   inner: SourceMapInner,
+  name_index: StrIndex,
+  source_index: StrIndex,
 }
 
 impl SourceMap {
@@ -39,6 +114,8 @@ impl SourceMap {
     Self {
       project_root: project_root.to_string_lossy().to_string(),
       inner: SourceMapInner::default(),
+      name_index: StrIndex::default(),
+      source_index: StrIndex::default(),
     }
   }
 
@@ -211,16 +288,18 @@ impl SourceMap {
 
   pub fn add_source(&mut self, source: &str) -> u32 {
     let relative_source = make_relative_path(self.project_root.as_str(), source);
+    self.source_index.sync(&self.inner.sources);
     match self
-      .inner
-      .sources
-      .iter()
-      .position(|s| relative_source.eq(s))
+      .source_index
+      .find(&self.inner.sources, &relative_source)
     {
-      Some(i) => i as u32,
+      Some(i) => i,
       None => {
+        let i = self.inner.sources.len() as u32;
+        self.source_index.insert_new(&relative_source, i);
+        self.source_index.indexed += 1;
         self.inner.sources.push(relative_source);
-        (self.inner.sources.len() - 1) as u32
+        i
       }
     }
   }
@@ -236,6 +315,13 @@ impl SourceMap {
 
   pub fn get_source_index(&self, source: &str) -> Result<Option<u32>, SourceMapError> {
     let normalized_source = make_relative_path(self.project_root.as_str(), source);
+    if self.source_index.is_complete(&self.inner.sources) {
+      return Ok(
+        self
+          .source_index
+          .find(&self.inner.sources, &normalized_source),
+      );
+    }
     Ok(
       self
         .inner
@@ -260,11 +346,15 @@ impl SourceMap {
   }
 
   pub fn add_name(&mut self, name: &str) -> u32 {
-    match self.inner.names.iter().position(|s| name.eq(s)) {
-      Some(i) => i as u32,
+    self.name_index.sync(&self.inner.names);
+    match self.name_index.find(&self.inner.names, name) {
+      Some(i) => i,
       None => {
+        let i = self.inner.names.len() as u32;
+        self.name_index.insert_new(name, i);
+        self.name_index.indexed += 1;
         self.inner.names.push(String::from(name));
-        (self.inner.names.len() - 1) as u32
+        i
       }
     }
   }
@@ -275,6 +365,9 @@ impl SourceMap {
   }
 
   pub fn get_name_index(&self, name: &str) -> Option<u32> {
+    if self.name_index.is_complete(&self.inner.names) {
+      return self.name_index.find(&self.inner.names, name);
+    }
     self
       .inner
       .names
@@ -366,6 +459,8 @@ impl SourceMap {
     Ok(SourceMap {
       project_root: project_root.to_string_lossy().to_string(),
       inner,
+      name_index: StrIndex::default(),
+      source_index: StrIndex::default(),
     })
   }
 
@@ -377,6 +472,7 @@ impl SourceMap {
     self.inner.sources.reserve(sourcemap.inner.sources.len());
     let mut source_indexes = Vec::with_capacity(sourcemap.inner.sources.len());
     let sources = std::mem::take(&mut sourcemap.inner.sources);
+    sourcemap.source_index.clear();
     for s in sources.iter() {
       source_indexes.push(self.add_source(s));
     }
@@ -384,6 +480,7 @@ impl SourceMap {
     self.inner.names.reserve(sourcemap.inner.names.len());
     let mut names_indexes = Vec::with_capacity(sourcemap.inner.names.len());
     let names = std::mem::take(&mut sourcemap.inner.names);
+    sourcemap.name_index.clear();
     for n in names.iter() {
       names_indexes.push(self.add_name(n));
     }
@@ -811,6 +908,413 @@ mod tests {
   use pretty_assertions::assert_eq;
 
   use super::*;
+
+  // Linear reference for the interning index: same semantics as the original `position()` scan.
+  fn linear_add(v: &mut Vec<String>, s: &str) -> u32 {
+    match v.iter().position(|x| x == s) {
+      Some(i) => i as u32,
+      None => {
+        v.push(s.to_string());
+        (v.len() - 1) as u32
+      }
+    }
+  }
+
+  #[test]
+  fn indexed_interning_matches_linear_scan() -> anyhow::Result<()> {
+    // Deterministic pseudo-random sequence with many repeats; also includes "" and prefixes.
+    let mut x: u64 = 0x9e3779b97f4a7c15;
+    let mut next = || {
+      x ^= x << 13;
+      x ^= x >> 7;
+      x ^= x << 17;
+      x
+    };
+    let pool: Vec<String> = (0..3000)
+      .map(|i| match i % 7 {
+        0 => String::new(),
+        1 => format!("n{}", i / 7),
+        2 => format!("n{}x", i / 7),
+        _ => format!("name_{}_{}", i % 97, i),
+      })
+      .collect();
+    let root = PathBuf::from("/root");
+    let mut sm = SourceMap::new(&root);
+    let mut ref_names: Vec<String> = Vec::new();
+    let mut ref_sources: Vec<String> = Vec::new();
+    for _ in 0..20000 {
+      let n = &pool[(next() % pool.len() as u64) as usize];
+      assert_eq!(sm.add_name(n), linear_add(&mut ref_names, n));
+      let src = format!("/root/src/{}.js", next() % 500);
+      let rel = make_relative_path("/root", &src);
+      assert_eq!(sm.add_source(&src), linear_add(&mut ref_sources, &rel));
+    }
+    assert_eq!(sm.get_names(), &ref_names);
+    assert_eq!(sm.get_sources(), &ref_sources);
+    for n in pool.iter() {
+      assert_eq!(
+        sm.get_name_index(n),
+        ref_names.iter().position(|x| x == n).map(|v| v as u32)
+      );
+    }
+
+    // Round trip through a buffer, then keep adding (lazy index rebuild).
+    let buf = sm.to_buffer_vec()?;
+    let mut sm2 = SourceMap::from_buffer(&root, &buf)?;
+    for _ in 0..5000 {
+      let n = &pool[(next() % pool.len() as u64) as usize];
+      assert_eq!(sm2.add_name(n), linear_add(&mut ref_names, n));
+    }
+    assert_eq!(sm2.get_names(), &ref_names);
+
+    // add_sourcemap takes the donor's vectors; the donor must keep working afterwards.
+    let mut target = SourceMap::new(&root);
+    let mut ref_t: Vec<String> = Vec::new();
+    for n in ["a", "b", "c"] {
+      assert_eq!(target.add_name(n), linear_add(&mut ref_t, n));
+    }
+    let mut donor = SourceMap::new(&root);
+    for n in ["c", "d", "a", "e"] {
+      donor.add_name(n);
+    }
+    target.add_sourcemap(&mut donor, 0)?;
+    for n in ["c", "d", "a", "e"] {
+      linear_add(&mut ref_t, n);
+    }
+    assert_eq!(target.get_names(), &ref_t);
+    assert_eq!(donor.get_names().len(), 0);
+    assert_eq!(donor.add_name("z"), 0);
+    assert_eq!(donor.add_name("c"), 1);
+    assert_eq!(donor.get_name_index("z"), Some(0));
+    Ok(())
+  }
+
+  // A mapping with its source and name resolved to strings, so it can be compared across maps
+  // and across index changes.
+  type Resolved = (u32, Option<(u32, u32, String, Option<String>)>);
+
+  fn resolve_lines(sm: &SourceMap) -> Vec<Vec<Resolved>> {
+    let names = &sm.inner.names;
+    let sources = &sm.inner.sources;
+    sm.inner
+      .mapping_lines
+      .iter()
+      .map(|line| {
+        line
+          .mappings
+          .iter()
+          .map(|m| {
+            (
+              m.generated_column,
+              m.original.map(|o| {
+                (
+                  o.original_line,
+                  o.original_column,
+                  sources[o.source as usize].clone(),
+                  o.name.map(|n| names[n as usize].clone()),
+                )
+              }),
+            )
+          })
+          .collect()
+      })
+      .collect()
+  }
+
+  struct Rng(u64);
+
+  impl Rng {
+    fn next(&mut self) -> u64 {
+      self.0 ^= self.0 << 13;
+      self.0 ^= self.0 >> 7;
+      self.0 ^= self.0 << 17;
+      self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+      (self.next() % n as u64) as usize
+    }
+  }
+
+  // The interned strings plus the mappings with strings in place of indices: what the original
+  // linear `position()` implementation would hold after the same calls.
+  struct Model {
+    names: Vec<String>,
+    sources: Vec<String>,
+    lines: Vec<Vec<Resolved>>,
+  }
+
+  impl Model {
+    fn new() -> Self {
+      Model {
+        names: Vec::new(),
+        sources: Vec::new(),
+        lines: Vec::new(),
+      }
+    }
+
+    fn ensure_lines(&mut self, line: usize) {
+      while self.lines.len() <= line {
+        self.lines.push(Vec::new());
+      }
+    }
+
+    // A map built from the model alone, with every index taken from a linear scan.
+    fn to_source_map(&self, root: &Path, actual: &SourceMap) -> SourceMap {
+      let position = |v: &Vec<String>, s: &str| v.iter().position(|x| x == s).unwrap() as u32;
+      let mut sm = SourceMap::new(root);
+      sm.inner.names = self.names.clone();
+      sm.inner.sources = self.sources.clone();
+      sm.inner.sources_content = actual.inner.sources_content.clone();
+      sm.inner.mapping_lines = self
+        .lines
+        .iter()
+        .zip(actual.inner.mapping_lines.iter())
+        .map(|(line, actual_line)| MappingLine {
+          mappings: line
+            .iter()
+            .map(|(col, original)| crate::mapping_line::LineMapping {
+              generated_column: *col,
+              original: original.as_ref().map(|(l, c, s, n)| {
+                OriginalLocation::new(
+                  *l,
+                  *c,
+                  position(&self.sources, s),
+                  n.as_ref().map(|n| position(&self.names, n)),
+                )
+              }),
+            })
+            .collect(),
+          last_column: actual_line.last_column,
+          is_sorted: actual_line.is_sorted,
+        })
+        .collect();
+      sm
+    }
+  }
+
+  fn pick_name(rng: &mut Rng, pool: usize) -> String {
+    match rng.below(pool) {
+      0 => String::new(),
+      i if i % 3 == 0 => format!("n{}", i / 3),
+      i if i % 3 == 1 => format!("n{}x", i / 3),
+      i => format!("name_{}", i),
+    }
+  }
+
+  fn pick_source(rng: &mut Rng, pool: usize) -> String {
+    let i = rng.below(pool);
+    if i.is_multiple_of(4) {
+      format!("src/rel{}.js", i)
+    } else {
+      format!("/root/src/f{}.js", i)
+    }
+  }
+
+  // Adds one mapping through add_source/add_name, checking both against the model.
+  fn add_random_mapping(
+    rng: &mut Rng,
+    pool: usize,
+    sm: &mut SourceMap,
+    model: &mut Model,
+    sorted: bool,
+  ) {
+    let line = rng.below(6) as u32;
+    let col = if sorted {
+      sm.inner
+        .mapping_lines
+        .get(line as usize)
+        .map_or(0, |l| l.last_column + 1 + rng.below(5) as u32)
+    } else {
+      rng.below(80) as u32
+    };
+    model.ensure_lines(line as usize);
+    if rng.below(5) == 0 {
+      sm.add_mapping(line, col, None);
+      model.lines[line as usize].push((col, None));
+      return;
+    }
+    let src = pick_source(rng, pool);
+    let rel = make_relative_path("/root", &src).to_string();
+    let s = sm.add_source(&src);
+    assert_eq!(s, linear_add(&mut model.sources, &rel));
+    let name = if rng.below(3) == 0 {
+      None
+    } else {
+      let n = pick_name(rng, pool);
+      let i = sm.add_name(&n);
+      assert_eq!(i, linear_add(&mut model.names, &n));
+      Some((i, n))
+    };
+    let (ol, oc) = (rng.below(40) as u32, rng.below(40) as u32);
+    let original = OriginalLocation::new(ol, oc, s, name.as_ref().map(|n| n.0));
+    sm.add_mapping(line, col, Some(original));
+    model.lines[line as usize].push((col, Some((ol, oc, rel, name.map(|n| n.1)))));
+  }
+
+  // A small map, optionally sent through a buffer so its index has to catch up lazily.
+  fn random_map(rng: &mut Rng, pool: usize, root: &Path) -> anyhow::Result<SourceMap> {
+    let mut sm = SourceMap::new(root);
+    let mut model = Model::new();
+    for _ in 0..rng.below(12) {
+      add_random_mapping(rng, pool, &mut sm, &mut model, true);
+    }
+    for _ in 0..rng.below(4) {
+      let n = pick_name(rng, pool);
+      assert_eq!(sm.add_name(&n), linear_add(&mut model.names, &n));
+    }
+    if rng.below(2) == 0 {
+      sm = SourceMap::from_buffer(root, &sm.to_buffer_vec()?)?;
+    }
+    Ok(sm)
+  }
+
+  fn check(sm: &SourceMap, model: &Model, root: &Path) -> anyhow::Result<()> {
+    assert_eq!(sm.get_names(), &model.names);
+    assert_eq!(sm.get_sources(), &model.sources);
+    assert_eq!(resolve_lines(sm), model.lines);
+    let mut expected = model.to_source_map(root, sm);
+    assert_eq!(sm.to_buffer_vec()?, expected.to_buffer_vec()?);
+    assert_eq!(sm.clone().to_json(None)?, expected.to_json(None)?);
+    Ok(())
+  }
+
+  fn run_script(seed: u64, steps: usize, pool: usize) -> anyhow::Result<()> {
+    let root = PathBuf::from("/root");
+    let mut rng = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
+    let mut sm = SourceMap::new(&root);
+    let mut model = Model::new();
+
+    for step in 0..steps {
+      match rng.below(11) {
+        0 => {
+          let n = pick_name(&mut rng, pool);
+          assert_eq!(sm.add_name(&n), linear_add(&mut model.names, &n));
+        }
+        1 => {
+          let src = pick_source(&mut rng, pool);
+          let rel = make_relative_path("/root", &src).to_string();
+          assert_eq!(sm.add_source(&src), linear_add(&mut model.sources, &rel));
+        }
+        2 => {
+          let batch: Vec<String> = (0..rng.below(6))
+            .map(|_| pick_name(&mut rng, pool))
+            .collect();
+          let expected: Vec<u32> = batch
+            .iter()
+            .map(|n| linear_add(&mut model.names, n))
+            .collect();
+          assert_eq!(sm.add_names(batch), expected);
+        }
+        3 => {
+          let n = pick_name(&mut rng, pool);
+          let src = pick_source(&mut rng, pool);
+          let rel = make_relative_path("/root", &src);
+          let position = |v: &Vec<String>, s: &str| v.iter().position(|x| x == s).map(|i| i as u32);
+          assert_eq!(sm.get_name_index(&n), position(&model.names, &n));
+          assert_eq!(sm.get_source_index(&src)?, position(&model.sources, &rel));
+        }
+        4 | 5 => add_random_mapping(&mut rng, pool, &mut sm, &mut model, false),
+        6 | 7 => {
+          // Packager shape: append a donor map at a line offset. The donor's vectors are
+          // taken, so it must behave like an empty map afterwards.
+          let mut donor = random_map(&mut rng, pool, &root)?;
+          let donor_lines = resolve_lines(&donor);
+          for s in donor.get_sources().clone() {
+            linear_add(&mut model.sources, &s);
+          }
+          for n in donor.get_names().clone() {
+            linear_add(&mut model.names, &n);
+          }
+          let offset = rng.below(5);
+          for (i, line) in donor_lines.into_iter().enumerate() {
+            model.ensure_lines(i + offset);
+            model.lines[i + offset] = line;
+          }
+          sm.add_sourcemap(&mut donor, offset as i64)?;
+          assert_eq!(donor.get_names().len(), 0);
+          assert_eq!(donor.get_sources().len(), 0);
+          // Reuse the donor with strings it held before: its old positions must be gone.
+          let mut reused = Vec::new();
+          for n in model.names.iter().rev().take(4) {
+            assert_eq!(donor.add_name(n), linear_add(&mut reused, n));
+            assert_eq!(donor.get_name_index(n), Some(reused.len() as u32 - 1));
+          }
+          let mut reused = Vec::new();
+          for s in model.sources.iter().rev().take(4) {
+            let rel = make_relative_path("/root", s);
+            assert_eq!(donor.add_source(s), linear_add(&mut reused, &rel));
+          }
+        }
+        8 => {
+          // Optimizer shape: map this map's original positions through another map.
+          let mut original = random_map(&mut rng, pool, &root)?;
+          let original_names = original.get_names().clone();
+          let original_sources = original.get_sources().clone();
+          for s in original_sources.iter() {
+            linear_add(&mut model.sources, s);
+          }
+          for n in original_names.iter() {
+            linear_add(&mut model.names, n);
+          }
+          let mut lookup = original.clone();
+          for line in model.lines.iter_mut() {
+            for (_, mapped) in line.iter_mut() {
+              if let Some((l, c, _, _)) = mapped {
+                *mapped = lookup
+                  .find_closest_mapping(*l, *c)
+                  .and_then(|m| m.original)
+                  .map(|o| {
+                    (
+                      o.original_line,
+                      o.original_column,
+                      original_sources[o.source as usize].clone(),
+                      o.name.map(|n| original_names[n as usize].clone()),
+                    )
+                  });
+              }
+            }
+          }
+          sm.extends(&mut original)?;
+        }
+        9 => {
+          sm = SourceMap::from_buffer(&root, &sm.to_buffer_vec()?)?;
+        }
+        _ => {
+          // JSON round trip sorts each line by column; compare as a set of mappings.
+          let flat = |lines: &Vec<Vec<Resolved>>| {
+            let mut v: Vec<(usize, Resolved)> = lines
+              .iter()
+              .enumerate()
+              .flat_map(|(i, l)| l.iter().map(move |m| (i, m.clone())))
+              .collect();
+            v.sort();
+            v
+          };
+          let json = sm.clone().to_json(None)?;
+          sm = SourceMap::from_json(&root, &json)?;
+          assert_eq!(flat(&resolve_lines(&sm)), flat(&model.lines));
+          model.lines = resolve_lines(&sm);
+        }
+      }
+      if step % 16 == 0 {
+        check(&sm, &model, &root)?;
+      }
+    }
+    check(&sm, &model, &root)
+  }
+
+  #[test]
+  fn indexed_interning_matches_linear_model_on_random_scripts() -> anyhow::Result<()> {
+    // Small pools force many duplicates; large pools grow the vectors past the donor sizes.
+    for seed in 1..=150 {
+      run_script(seed, 200, 12)?;
+    }
+    for seed in 151..=200 {
+      run_script(seed, 400, 500)?;
+    }
+    Ok(())
+  }
 
   // Note that vlq mappings are 0 based
   // When mappings are read in JavaScript, they will go through [`mapping_to_js_object`](https://github.com/parcel-bundler/source-map/blob/master/parcel_sourcemap_node/src/lib.rs)
