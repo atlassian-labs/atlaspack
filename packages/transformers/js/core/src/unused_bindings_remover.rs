@@ -84,6 +84,7 @@ impl UnusedBindingsRemover {
     items.retain(|item| match item {
       ModuleItem::Stmt(Stmt::Decl(Decl::Var(var))) => !var.decls.is_empty(),
       ModuleItem::Stmt(Stmt::Decl(Decl::Fn(func))) => self.should_keep_function(func),
+      ModuleItem::Stmt(Stmt::Expr(expr_stmt)) => self.should_keep_expr_stmt(expr_stmt),
       ModuleItem::ModuleDecl(ModuleDecl::Import(import)) => {
         !import.specifiers.is_empty() || Self::is_special_import(&import.src.value)
       }
@@ -95,6 +96,7 @@ impl UnusedBindingsRemover {
     stmts.retain(|stmt| match stmt {
       Stmt::Decl(Decl::Var(var)) => !var.decls.is_empty(),
       Stmt::Decl(Decl::Fn(func)) => self.should_keep_function(func),
+      Stmt::Expr(expr_stmt) => self.should_keep_expr_stmt(expr_stmt),
       _ => true,
     });
   }
@@ -121,11 +123,20 @@ impl UnusedBindingsRemover {
   }
 
   fn should_keep_function(&self, func: &FnDecl) -> bool {
-    let id = func.ident.to_id();
+    self.should_keep_declared(&func.ident.to_id())
+  }
+
+  /// A `X.displayName = "..."` statement is treated as part of X's declaration,
+  /// so it is removed exactly when X's declaration is removed.
+  fn should_keep_expr_stmt(&self, expr_stmt: &ExprStmt) -> bool {
+    display_name_assignment_target(expr_stmt).is_none_or(|id| self.should_keep_declared(&id))
+  }
+
+  fn should_keep_declared(&self, id: &Id) -> bool {
     self
       .declared_bindings
-      .get(&id)
-      .is_none_or(|&is_exported| self.should_keep_binding(&id) || is_exported)
+      .get(id)
+      .is_none_or(|&is_exported| self.should_keep_binding(id) || is_exported)
   }
 
   /// Runs multiple passes of unused binding elimination until no more progress can be made.
@@ -226,6 +237,23 @@ impl UnusedBindingsRemover {
       }
       _ => {}
     }
+  }
+}
+
+/// Returns the component binding if the statement is exactly `X.displayName = "<string>"`.
+fn display_name_assignment_target(expr_stmt: &ExprStmt) -> Option<Id> {
+  let Expr::Assign(assign) = &*expr_stmt.expr else {
+    return None;
+  };
+  if assign.op != AssignOp::Assign || !matches!(&*assign.right, Expr::Lit(Lit::Str(_))) {
+    return None;
+  }
+  let AssignTarget::Simple(SimpleAssignTarget::Member(member)) = &assign.left else {
+    return None;
+  };
+  match (&*member.obj, &member.prop) {
+    (Expr::Ident(obj), MemberProp::Ident(prop)) if &*prop.sym == "displayName" => Some(obj.to_id()),
+    _ => None,
   }
 }
 
@@ -398,12 +426,25 @@ impl swc_core::ecma::visit::Visit for BindingCollector<'_> {
     }
   }
 
-  // Mark exported declarations as used (export const foo = ...)
+  // `X.displayName = "..."` is not a usage of X
+  fn visit_expr_stmt(&mut self, expr_stmt: &ExprStmt) {
+    if display_name_assignment_target(expr_stmt).is_none() {
+      expr_stmt.visit_children_with(self);
+    }
+  }
+
+  // Mark exported declarations as used (export const foo = ..., export function foo() {})
   fn visit_export_decl(&mut self, export: &ExportDecl) {
-    if let Decl::Var(var) = &export.decl {
-      for declarator in &var.decls {
-        self.mark_bindings_in_pat_as_used(&declarator.name);
+    match &export.decl {
+      Decl::Var(var) => {
+        for declarator in &var.decls {
+          self.mark_bindings_in_pat_as_used(&declarator.name);
+        }
       }
+      Decl::Fn(func) => {
+        self.used_bindings.insert(func.ident.to_id());
+      }
+      _ => {}
     }
     export.visit_children_with(self);
   }
@@ -2107,6 +2148,206 @@ mod tests {
             return await Promise.resolve(42);
         }
         fetchData();
+      "#}
+    );
+  }
+
+  // ===========================================================================
+  // displayName assignments
+  // ===========================================================================
+
+  #[test]
+  fn test_removes_display_name_with_unused_function_component() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        import { Child } from './child';
+        function Unused() {
+          return jsx(Child, {});
+        }
+        Unused.displayName = "Unused";
+        console.log('hello');
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        console.log('hello');
+      "#}
+    );
+  }
+
+  #[test]
+  fn test_removes_display_name_with_unused_arrow_component() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        import { Child } from './child';
+        const Unused = () => jsx(Child, {});
+        Unused.displayName = "Unused";
+        console.log('hello');
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        console.log('hello');
+      "#}
+    );
+  }
+
+  #[test]
+  fn test_removes_display_name_with_unused_import() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        import Unused from './unused';
+        Unused.displayName = "Unused";
+        console.log('hello');
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        console.log('hello');
+      "#}
+    );
+  }
+
+  #[test]
+  fn test_removes_display_name_with_cascading_unused_components() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        import { Leaf } from './leaf';
+        const Inner = () => jsx(Leaf, {});
+        Inner.displayName = "Inner";
+        const Outer = () => jsx(Inner, {});
+        Outer.displayName = "Outer";
+        console.log('hello');
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        console.log('hello');
+      "#}
+    );
+  }
+
+  #[test]
+  fn test_keeps_display_name_with_used_component() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        import { Child } from './child';
+        const Used = () => jsx(Child, {});
+        Used.displayName = "Used";
+        render(Used);
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        import { Child } from './child';
+        const Used = ()=>jsx(Child, {});
+        Used.displayName = "Used";
+        render(Used);
+      "#}
+    );
+  }
+
+  #[test]
+  fn test_keeps_display_name_with_exported_components() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        export function A() {
+          return null;
+        }
+        A.displayName = "A";
+        export const B = () => null;
+        B.displayName = "B";
+        const C = () => null;
+        C.displayName = "C";
+        export { C };
+        const D = () => null;
+        D.displayName = "D";
+        export default D;
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        export function A() {
+            return null;
+        }
+        A.displayName = "A";
+        export const B = ()=>null;
+        B.displayName = "B";
+        const C = ()=>null;
+        C.displayName = "C";
+        export { C };
+        const D = ()=>null;
+        D.displayName = "D";
+        export default D;
+      "#}
+    );
+  }
+
+  #[test]
+  fn test_keeps_component_with_non_literal_display_name_or_other_property() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        const name = "A";
+        const A = () => null;
+        A.displayName = name;
+        const B = () => null;
+        B.defaultProps = "x";
+        const C = () => null;
+        C.displayName += "C";
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        const name = "A";
+        const A = ()=>null;
+        A.displayName = name;
+        const B = ()=>null;
+        B.defaultProps = "x";
+        const C = ()=>null;
+        C.displayName += "C";
+      "#}
+    );
+  }
+
+  #[test]
+  fn test_keeps_display_name_for_undeclared_binding() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        class Klass {}
+        Klass.displayName = "Klass";
+        Global.displayName = "Global";
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        class Klass {
+        }
+        Klass.displayName = "Klass";
+        Global.displayName = "Global";
       "#}
     );
   }
