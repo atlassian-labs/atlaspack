@@ -126,10 +126,10 @@ impl UnusedBindingsRemover {
     self.should_keep_declared(&func.ident.to_id())
   }
 
-  /// A `X.displayName = "..."` statement is treated as part of X's declaration,
-  /// so it is removed exactly when X's declaration is removed.
+  /// `X.displayName` / `X.preload` assigned a string or a function is treated as part of
+  /// X's declaration, so it is removed exactly when X's declaration is removed.
   fn should_keep_expr_stmt(&self, expr_stmt: &ExprStmt) -> bool {
-    display_name_assignment_target(expr_stmt).is_none_or(|id| self.should_keep_declared(&id))
+    static_prop_assignment(expr_stmt).is_none_or(|(id, _)| self.should_keep_declared(&id))
   }
 
   fn should_keep_declared(&self, id: &Id) -> bool {
@@ -241,18 +241,30 @@ impl UnusedBindingsRemover {
 }
 
 /// Returns the component binding if the statement is exactly `X.displayName = "<string>"`.
-fn display_name_assignment_target(expr_stmt: &ExprStmt) -> Option<Id> {
+fn static_prop_assignment(expr_stmt: &ExprStmt) -> Option<(Id, &Expr)> {
   let Expr::Assign(assign) = &*expr_stmt.expr else {
     return None;
   };
-  if assign.op != AssignOp::Assign || !matches!(&*assign.right, Expr::Lit(Lit::Str(_))) {
+  if assign.op != AssignOp::Assign {
+    return None;
+  }
+  let is_static_value = match &*assign.right {
+    Expr::Lit(Lit::Str(_)) | Expr::Fn(_) | Expr::Arrow(_) => true,
+    Expr::Tpl(tpl) => tpl.exprs.is_empty(),
+    _ => false,
+  };
+  if !is_static_value {
     return None;
   }
   let AssignTarget::Simple(SimpleAssignTarget::Member(member)) = &assign.left else {
     return None;
   };
   match (&*member.obj, &member.prop) {
-    (Expr::Ident(obj), MemberProp::Ident(prop)) if &*prop.sym == "displayName" => Some(obj.to_id()),
+    (Expr::Ident(obj), MemberProp::Ident(prop))
+      if matches!(&*prop.sym, "displayName" | "preload") =>
+    {
+      Some((obj.to_id(), &assign.right))
+    }
     _ => None,
   }
 }
@@ -428,8 +440,9 @@ impl swc_core::ecma::visit::Visit for BindingCollector<'_> {
 
   // `X.displayName = "..."` is not a usage of X
   fn visit_expr_stmt(&mut self, expr_stmt: &ExprStmt) {
-    if display_name_assignment_target(expr_stmt).is_none() {
-      expr_stmt.visit_children_with(self);
+    match static_prop_assignment(expr_stmt) {
+      Some((_, value)) => value.visit_with(self),
+      None => expr_stmt.visit_children_with(self),
     }
   }
 
@@ -2348,6 +2361,82 @@ mod tests {
         }
         Klass.displayName = "Klass";
         Global.displayName = "Global";
+      "#}
+    );
+  }
+
+  #[test]
+  fn test_removes_static_props_with_unused_component() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        import { load } from './loader';
+        import { Child } from './child';
+        function Unused() {
+          return jsx(Child, {});
+        }
+        Unused.displayName = `Unused`;
+        Unused.preload = () => load();
+        const Other = () => null;
+        Other.preload = function () {
+          return import('./other');
+        };
+        console.log('hello');
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        console.log('hello');
+      "#}
+    );
+  }
+
+  #[test]
+  fn test_keeps_preload_and_its_references_with_used_component() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        import { load } from './loader';
+        const Used = () => null;
+        Used.preload = () => load();
+        render(Used);
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        import { load } from './loader';
+        const Used = ()=>null;
+        Used.preload = ()=>load();
+        render(Used);
+      "#}
+    );
+  }
+
+  #[test]
+  fn test_keeps_component_with_non_static_preload() {
+    let RunVisitResult { output_code, .. } = run_test_visit(
+      indoc! {r#"
+        import { load } from './loader';
+        const A = () => null;
+        A.preload = load;
+        const B = () => null;
+        B.displayName = `B${suffix}`;
+      "#},
+      |_: RunTestContext| UnusedBindingsRemover::new(),
+    );
+
+    assert_eq!(
+      output_code,
+      indoc! {r#"
+        import { load } from './loader';
+        const A = ()=>null;
+        A.preload = load;
+        const B = ()=>null;
+        B.displayName = `B${suffix}`;
       "#}
     );
   }
