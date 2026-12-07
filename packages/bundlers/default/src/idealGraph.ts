@@ -674,6 +674,7 @@ export function createIdealGraph(
   let ancestorAssets: Array<null | BitSet> = [];
 
   let inlineConstantDeps = new DefaultMap<Asset, Set<Asset>>(() => new Set());
+  let constantsWithParentsRecorded = new BitSet(assets.length);
 
   for (let [bundleRootId, assetId] of bundleRootGraph.nodes.entries()) {
     let reachable = new BitSet(assets.length);
@@ -737,7 +738,11 @@ export function createIdealGraph(
         reachable.add(assetIndex);
         reachableRoots[assetIndex].add(bundleRootId);
 
-        if (asset.meta.isConstantModule === true) {
+        if (
+          asset.meta.isConstantModule === true &&
+          !constantsWithParentsRecorded.has(assetIndex)
+        ) {
+          constantsWithParentsRecorded.add(assetIndex);
           let parents = assetGraph
             .getIncomingDependencies(asset)
             .map((dep) => nullthrows(assetGraph.getAssetWithDependency(dep)));
