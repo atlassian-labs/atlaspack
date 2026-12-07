@@ -20,7 +20,7 @@ export default class TapStream extends Transform {
     ) => unknown,
   ) {
     try {
-      this._tap(Buffer.from(chunk));
+      this._tap(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       callback(null, chunk);
     } catch (err: any) {
       callback(err);
