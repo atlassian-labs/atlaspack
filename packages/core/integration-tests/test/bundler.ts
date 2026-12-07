@@ -3003,4 +3003,192 @@ describe('bundler', function () {
 
     await run(b);
   });
+
+  describe('ideal graph', () => {
+    it('should place an inline constant with each of its parents when many bundle roots reach it', async () => {
+      await fsFixture(overlayFS, __dirname)`
+        ideal-graph-constant-parents
+          one.html:
+            <script type="module" src="./one.js" />
+          two.html:
+            <script type="module" src="./two.js" />
+          three.html:
+            <script type="module" src="./three.js" />
+          one.js:
+            import {a} from './a';
+            sideEffectNoop('one' + a());
+          two.js:
+            import {b} from './b';
+            sideEffectNoop('two' + b());
+          three.js:
+            import {a} from './a';
+            import {b} from './b';
+            sideEffectNoop('three' + a() + b());
+            export const openLazy = () => import('./lazy');
+          a.js:
+            import {constant} from './constants';
+            export const a = () => 'a' + constant;
+          b.js:
+            import {constant} from './constants';
+            export const b = () => 'b' + constant;
+          lazy.js:
+            import {constant} from './constants';
+            export const lazy = 'lazy' + constant;
+          constants.js:
+            export const constant = 'constant';
+          package.json:
+            {
+              "@atlaspack/transformer-js": {
+                "unstable_inlineConstants": true
+              },
+              "@atlaspack/bundler-default": {
+                "minBundleSize": 0
+              }
+            }
+          yarn.lock: {}
+      `;
+
+      let b = await bundle(
+        ['one.html', 'two.html', 'three.html'].map((f) =>
+          path.join(__dirname, 'ideal-graph-constant-parents', f),
+        ),
+        {
+          mode: 'production',
+          defaultTargetOptions: {
+            shouldScopeHoist: true,
+            sourceMaps: false,
+            shouldOptimize: false,
+          },
+          inputFS: overlayFS,
+        },
+      );
+
+      assertBundles(b, [
+        {assets: ['one.html']},
+        {assets: ['two.html']},
+        {assets: ['three.html']},
+        {assets: ['one.js']},
+        {assets: ['two.js']},
+        {assets: ['three.js', 'bundle-manifest.js', 'esm-js-loader.js']},
+        {assets: ['a.js', 'constants.js']},
+        {assets: ['b.js', 'constants.js']},
+        {assets: ['lazy.js', 'constants.js']},
+      ]);
+
+      await run(b);
+    });
+
+    // Generated module graphs with constants, shared modules, parallel scripts and
+    // async cycles. Each digest pins the whole bundle layout: every bundle's assets
+    // and the bundle groups that load it.
+    for (let [seed, expected] of [
+      [1, '4a995a90628b5406'],
+      [2, 'b9b30ecab5810486'],
+      [3, '4857062802a5602c'],
+    ] as const) {
+      it(`should produce the same bundle layout for generated graph ${seed}`, async () => {
+        let dir = path.join(__dirname, `ideal-graph-generated-${seed}`);
+        await overlayFS.mkdirp(dir);
+        for (let [name, contents] of generateModuleGraph(seed, 48)) {
+          await overlayFS.writeFile(path.join(dir, name), contents);
+        }
+
+        let b = await bundle(
+          ['e0.html', 'e1.html', 'e2.html'].map((f) => path.join(dir, f)),
+          {
+            mode: 'production',
+            defaultTargetOptions: {
+              shouldScopeHoist: true,
+              sourceMaps: false,
+              shouldOptimize: false,
+            },
+            inputFS: overlayFS,
+          },
+        );
+
+        let layout = describeBundleLayout(b);
+        assert.equal(hashString(layout), expected, layout);
+      });
+    }
+  });
 });
+
+function generateModuleGraph(
+  seed: number,
+  count: number,
+): Array<[string, string]> {
+  // mulberry32
+  let state = seed >>> 0;
+  let random = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let pick = (from: number) => from + Math.floor(random() * (count - from));
+  let isConstant = (i: number) => i > 3 && i % 6 === 5;
+
+  let files: Array<[string, string]> = [];
+  for (let i = 0; i < count; i++) {
+    if (isConstant(i)) {
+      files.push([`m${i}.js`, `export const v${i} = 'v${i}';\n`]);
+      continue;
+    }
+    let lines = [];
+    let values = [`'m${i}'`];
+    let syncImports = new Set<number>();
+    let syncCount = Math.floor(random() * 4);
+    for (let k = 0; k < syncCount && i + 1 < count; k++) {
+      syncImports.add(pick(i + 1));
+    }
+    for (let j of syncImports) {
+      lines.push(`import {v${j}} from './m${j}.js';`);
+      values.push(isConstant(j) ? `v${j}` : `v${j}()`);
+    }
+    lines.push(`export const v${i} = () => [${values.join(', ')}].join();`);
+    if (random() < 0.35) {
+      let target = pick(1);
+      lines.push(`export const lazy${i} = () => import('./m${target}.js');`);
+    }
+    lines.push(`sideEffectNoop(v${i});`);
+    files.push([`m${i}.js`, lines.join('\n') + '\n']);
+  }
+
+  files.push(['e0.html', '<script type="module" src="./m0.js"></script>\n']);
+  files.push(['e1.html', '<script type="module" src="./m1.js"></script>\n']);
+  files.push([
+    'e2.html',
+    '<script type="module" src="./m2.js"></script>\n<script type="module" src="./m3.js"></script>\n',
+  ]);
+  files.push([
+    'package.json',
+    JSON.stringify({
+      '@atlaspack/transformer-js': {unstable_inlineConstants: true},
+      '@atlaspack/bundler-default': {minBundleSize: 0},
+    }),
+  ]);
+  files.push(['yarn.lock', '{}']);
+  return files;
+}
+
+function describeBundleLayout(bundleGraph: any): string {
+  let keyOf = (bundle: any) => {
+    let assets: Array<string> = [];
+    bundle.traverseAssets((asset: any) => {
+      if (/runtime-[a-z0-9]{16}\.js/.test(asset.filePath)) return;
+      assets.push(path.basename(asset.filePath));
+    });
+    return `${bundle.type}[${assets.sort().join(',')}]`;
+  };
+  let lines = bundleGraph.getBundles().map((bundle: any) => {
+    let groups = bundleGraph
+      .getBundleGroupsContainingBundle(bundle)
+      .map((group: any) =>
+        path.basename(bundleGraph.getAssetById(group.entryAssetId).filePath),
+      )
+      .sort();
+    return `${keyOf(bundle)} <- ${groups.join(',')}`;
+  });
+  return lines.sort().join('\n');
+}
