@@ -950,7 +950,6 @@ export function createIdealGraph(
   // This creates a maximally code split bundle graph with no duplication.
   let reachable = new BitSet(assets.length);
   let reachableNonEntries = new BitSet(assets.length);
-  let reachableIntersection = new BitSet(assets.length);
   for (let i = 0; i < assets.length; i++) {
     let asset: Asset = assets[i];
     let manualSharedObject:
@@ -1069,13 +1068,17 @@ export function createIdealGraph(
 
     // if a bundle b is a subgraph of another bundle f, reuse it, drawing an edge between the two
     if (config.disableSharedBundles === false) {
-      reachableNonEntries.forEach((candidateId) => {
+      let nonEntryIds: Array<number> = [];
+      reachableNonEntries.forEach((id) => {
+        nonEntryIds.push(id);
+      });
+      for (let candidateId of nonEntryIds) {
         let candidateSourceBundleRoot = assets[candidateId];
         let candidateSourceBundleId = nullthrows(
           bundleRoots.get(candidateSourceBundleRoot),
         )[0];
         if (candidateSourceBundleRoot.env.isIsolated()) {
-          return;
+          continue;
         }
         let reuseableBundleId = bundles.get(asset.id);
         if (reuseableBundleId != null) {
@@ -1088,22 +1091,21 @@ export function createIdealGraph(
         } else {
           // Asset is not a bundleRoot, but if its ancestor bundle (in the asset's reachable) can be
           // reused as a subgraph of another bundleRoot in its reachable, reuse it
-          reachableIntersection.bits.set(reachableNonEntries.bits);
-          reachableIntersection.intersect(
+          let candidateReachable =
             reachableAssets[
               nullthrows(assetToBundleRootNodeId.get(candidateSourceBundleRoot))
-            ],
-          );
+            ];
 
-          reachableIntersection.forEach((otherCandidateId) => {
+          for (let otherCandidateId of nonEntryIds) {
+            if (!candidateReachable.has(otherCandidateId)) continue;
             // In the case of a circular dependency, you may end up with two
             // reusable bundles that each delete the other, leaving no reusable
             // bundles actually reachable. This check is to avoid assigning the
             // asset to a reusable bundle that has already been marked unreachable.
-            if (!reachable.has(otherCandidateId)) return;
+            if (!reachable.has(otherCandidateId)) continue;
 
             let otherReuseCandidate = assets[otherCandidateId];
-            if (candidateSourceBundleRoot === otherReuseCandidate) return;
+            if (candidateSourceBundleRoot === otherReuseCandidate) continue;
             let reusableBundleId = nullthrows(
               bundles.get(otherReuseCandidate.id),
             );
@@ -1115,9 +1117,9 @@ export function createIdealGraph(
             let reusableBundle = bundleGraph.getNode(reusableBundleId);
             invariant(reusableBundle !== 'root' && reusableBundle != null);
             reusableBundle.sourceBundles.add(candidateSourceBundleId);
-          });
+          }
         }
-      });
+      }
     }
 
     let reachableArray: Array<Asset> = [];
