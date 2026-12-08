@@ -447,6 +447,14 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @since 2026-12-08
    */
   symbolPropagationLiveSetPop: false,
+
+  /**
+   * Build each asset's incoming dependency list once per propagateSymbolsDown call instead of on every revisit.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  symbolPropagationIncomingDepsOnce: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;

@@ -461,7 +461,10 @@ function changeAsset(
 // process.env.ATLASPACK_DUMP_GRAPHVIZ = '';
 // process.env.ATLASPACK_DUMP_GRAPHVIZ = 'symbols';
 
-const symbolPropagationTests = (symbolPropagationLiveSetPop: boolean) => {
+const symbolPropagationTests = (
+  symbolPropagationLiveSetPop: boolean,
+  symbolPropagationIncomingDepsOnce: boolean,
+) => {
   it('basic tree', async () => {
     // prettier-ignore
     await testPropagation(
@@ -812,8 +815,9 @@ const symbolPropagationTests = (symbolPropagationLiveSetPop: boolean) => {
     let {graph, changedAssets} = createAssetGraph(assets, dependencies);
 
     // Each asset visit looks up the asset's incoming dependencies, so this
-    // records the order in which assets are visited. The down traversal looks
-    // them up once per asset, so only its first visit of each asset shows.
+    // records the order in which assets are visited. With
+    // symbolPropagationIncomingDepsOnce, the down traversal looks them up once
+    // per asset, so only its first visit of each asset shows.
     let visits: Array<string> = [];
     let getIncomingDependencies = graph.getIncomingDependencies.bind(graph);
     graph.getIncomingDependencies = (asset: Asset) => {
@@ -860,10 +864,17 @@ const symbolPropagationTests = (symbolPropagationLiveSetPop: boolean) => {
 
     // Recorded before the worklists were changed to pop through a live
     // iterator. The order decides which nodes are revisited, so it must not move.
+    // The down traversal's part differs only by the revisits that reuse the
+    // incoming dependency list.
+    let initialDownVisits = symbolPropagationIncomingDepsOnce
+      ? '0 1 2 4 8 16 24 32 3 6 12 14 9 15 17 25 20 39 5 7 10 19 21 22 18 34 ' +
+        '27 28 13 23 29 35 11 26 33 37 30 31 36 38 '
+      : '0 1 2 4 8 16 24 32 3 6 12 14 9 15 17 25 32 16 24 20 39 8 5 7 10 19 21 ' +
+        '22 18 34 27 28 13 23 29 35 11 26 33 37 30 31 36 38 ';
     assert.equal(
       initialVisits,
-      '0 1 2 4 8 16 24 32 3 6 12 14 9 15 17 25 20 39 5 7 10 19 21 22 18 34 ' +
-        '27 28 13 23 29 35 11 26 33 37 30 31 36 38 1 13 23 5 3 29 35 ' +
+      initialDownVisits +
+        '1 13 23 5 3 29 35 ' +
         '7 11 10 19 6 2 21 22 12 38 26 33 18 34 14 4 37 27 9 15 17 25 30 31 ' +
         '36 28 20 39 24 16 32 8 0 0 5 3 2 7 6 10 12 4 26 18 14 27 9 8 28 20 16 ' +
         '24 32 32 24',
@@ -913,20 +924,42 @@ const symbolPropagationTests = (symbolPropagationLiveSetPop: boolean) => {
   });
 };
 
-for (let symbolPropagationLiveSetPop of [false, true]) {
-  describe(`SymbolPropagation (symbolPropagationLiveSetPop: ${String(
+const FLAG_STATES: Array<{
+  symbolPropagationLiveSetPop: boolean;
+  symbolPropagationIncomingDepsOnce: boolean;
+}> = [false, true].flatMap((symbolPropagationLiveSetPop) =>
+  [false, true].map((symbolPropagationIncomingDepsOnce) => ({
     symbolPropagationLiveSetPop,
-  )})`, () => {
+    symbolPropagationIncomingDepsOnce,
+  })),
+);
+
+// Runs `fn` in a describe block with the given feature flags set.
+function describeWithFlags(
+  title: string,
+  flags: (typeof FLAG_STATES)[number],
+  fn: () => void,
+) {
+  describe(`${title} (${JSON.stringify(flags)})`, () => {
     beforeEach(() => {
-      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, symbolPropagationLiveSetPop});
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, ...flags});
     });
 
     afterEach(() => {
       setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
     });
 
-    symbolPropagationTests(symbolPropagationLiveSetPop);
+    fn();
   });
+}
+
+for (let flags of FLAG_STATES) {
+  describeWithFlags('SymbolPropagation', flags, () =>
+    symbolPropagationTests(
+      flags.symbolPropagationLiveSetPop,
+      flags.symbolPropagationIncomingDepsOnce,
+    ),
+  );
 }
 
 describe('createSetPopper', () => {
@@ -1142,31 +1175,33 @@ function dumpSymbolState(
   return JSON.stringify([nodes, errorList]);
 }
 
-describe('propagateSymbols output', () => {
-  // Digests of the full symbol state after propagating over random graphs. They
-  // pin the exact data and iteration order that packagers read.
-  it('is unchanged for random graphs', () => {
-    let digests = [];
-    for (let seed = 1; seed <= 40; seed++) {
-      let {assets, dependencies} = randomGraphSpec(seed);
-      let {graph, changedAssets} = createAssetGraph(assets, dependencies);
-      let errors = propagateSymbols({
-        options: DEFAULT_OPTIONS,
-        assetGraph: graph,
-        changedAssetsPropagation: new Set(changedAssets.keys()),
-        assetGroupsWithRemovedParents: new Set(),
-        previousErrors: undefined,
-      });
-      digests.push(
-        createHash('sha256')
-          .update(dumpSymbolState(graph, errors))
-          .digest('hex')
-          .slice(0, 12),
-      );
-    }
-    assert.deepEqual(digests, EXPECTED_RANDOM_GRAPH_DIGESTS);
+for (let flags of FLAG_STATES) {
+  describeWithFlags('propagateSymbols output', flags, () => {
+    // Digests of the full symbol state after propagating over random graphs. They
+    // pin the exact data and iteration order that packagers read.
+    it('is unchanged for random graphs', () => {
+      let digests = [];
+      for (let seed = 1; seed <= 40; seed++) {
+        let {assets, dependencies} = randomGraphSpec(seed);
+        let {graph, changedAssets} = createAssetGraph(assets, dependencies);
+        let errors = propagateSymbols({
+          options: DEFAULT_OPTIONS,
+          assetGraph: graph,
+          changedAssetsPropagation: new Set(changedAssets.keys()),
+          assetGroupsWithRemovedParents: new Set(),
+          previousErrors: undefined,
+        });
+        digests.push(
+          createHash('sha256')
+            .update(dumpSymbolState(graph, errors))
+            .digest('hex')
+            .slice(0, 12),
+        );
+      }
+      assert.deepEqual(digests, EXPECTED_RANDOM_GRAPH_DIGESTS);
+    });
   });
-});
+}
 
 // prettier-ignore
 const EXPECTED_RANDOM_GRAPH_DIGESTS: Array<string> = [
