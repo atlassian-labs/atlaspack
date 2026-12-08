@@ -437,6 +437,14 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @author mattcompiles <mjones4@atlassian.com>
    */
   fixExportStarNamespaceOverwrite: process.env.ATLASPACK_BUILD_ENV === 'test',
+
+  /**
+   * Skip redundant BitSet work in the default bundler's createIdealGraph.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  idealGraphSetWorkCuts: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;
