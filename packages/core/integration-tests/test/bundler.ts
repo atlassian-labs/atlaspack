@@ -3004,9 +3004,10 @@ describe('bundler', function () {
     await run(b);
   });
 
-  describe('ideal graph', () => {
-    it('should place an inline constant with each of its parents when many bundle roots reach it', async () => {
-      await fsFixture(overlayFS, __dirname)`
+  for (let idealGraphSetWorkCuts of [false, true]) {
+    describe(`ideal graph (idealGraphSetWorkCuts=${String(idealGraphSetWorkCuts)})`, () => {
+      it('should place an inline constant with each of its parents when many bundle roots reach it', async () => {
+        await fsFixture(overlayFS, __dirname)`
         ideal-graph-constant-parents
           one.html:
             <script type="module" src="./one.js" />
@@ -3048,53 +3049,10 @@ describe('bundler', function () {
           yarn.lock: {}
       `;
 
-      let b = await bundle(
-        ['one.html', 'two.html', 'three.html'].map((f) =>
-          path.join(__dirname, 'ideal-graph-constant-parents', f),
-        ),
-        {
-          mode: 'production',
-          defaultTargetOptions: {
-            shouldScopeHoist: true,
-            sourceMaps: false,
-            shouldOptimize: false,
-          },
-          inputFS: overlayFS,
-        },
-      );
-
-      assertBundles(b, [
-        {assets: ['one.html']},
-        {assets: ['two.html']},
-        {assets: ['three.html']},
-        {assets: ['one.js']},
-        {assets: ['two.js']},
-        {assets: ['three.js', 'bundle-manifest.js', 'esm-js-loader.js']},
-        {assets: ['a.js', 'constants.js']},
-        {assets: ['b.js', 'constants.js']},
-        {assets: ['lazy.js', 'constants.js']},
-      ]);
-
-      await run(b);
-    });
-
-    // Generated module graphs with constants, shared modules, parallel scripts and
-    // async cycles. Each digest pins the whole bundle layout: every bundle's assets
-    // and the bundle groups that load it.
-    for (let [seed, expected] of [
-      [1, '4a995a90628b5406'],
-      [2, 'b9b30ecab5810486'],
-      [3, '4857062802a5602c'],
-    ] as const) {
-      it(`should produce the same bundle layout for generated graph ${seed}`, async () => {
-        let dir = path.join(__dirname, `ideal-graph-generated-${seed}`);
-        await overlayFS.mkdirp(dir);
-        for (let [name, contents] of generateModuleGraph(seed, 48)) {
-          await overlayFS.writeFile(path.join(dir, name), contents);
-        }
-
         let b = await bundle(
-          ['e0.html', 'e1.html', 'e2.html'].map((f) => path.join(dir, f)),
+          ['one.html', 'two.html', 'three.html'].map((f) =>
+            path.join(__dirname, 'ideal-graph-constant-parents', f),
+          ),
           {
             mode: 'production',
             defaultTargetOptions: {
@@ -3103,14 +3061,60 @@ describe('bundler', function () {
               shouldOptimize: false,
             },
             inputFS: overlayFS,
+            featureFlags: {idealGraphSetWorkCuts},
           },
         );
 
-        let layout = describeBundleLayout(b);
-        assert.equal(hashString(layout), expected, layout);
+        assertBundles(b, [
+          {assets: ['one.html']},
+          {assets: ['two.html']},
+          {assets: ['three.html']},
+          {assets: ['one.js']},
+          {assets: ['two.js']},
+          {assets: ['three.js', 'bundle-manifest.js', 'esm-js-loader.js']},
+          {assets: ['a.js', 'constants.js']},
+          {assets: ['b.js', 'constants.js']},
+          {assets: ['lazy.js', 'constants.js']},
+        ]);
+
+        await run(b);
       });
-    }
-  });
+
+      // Generated module graphs with constants, shared modules, parallel scripts and
+      // async cycles. Each digest pins the whole bundle layout: every bundle's assets
+      // and the bundle groups that load it.
+      for (let [seed, expected] of [
+        [1, '4a995a90628b5406'],
+        [2, 'b9b30ecab5810486'],
+        [3, '4857062802a5602c'],
+      ] as const) {
+        it(`should produce the same bundle layout for generated graph ${seed}`, async () => {
+          let dir = path.join(__dirname, `ideal-graph-generated-${seed}`);
+          await overlayFS.mkdirp(dir);
+          for (let [name, contents] of generateModuleGraph(seed, 48)) {
+            await overlayFS.writeFile(path.join(dir, name), contents);
+          }
+
+          let b = await bundle(
+            ['e0.html', 'e1.html', 'e2.html'].map((f) => path.join(dir, f)),
+            {
+              mode: 'production',
+              defaultTargetOptions: {
+                shouldScopeHoist: true,
+                sourceMaps: false,
+                shouldOptimize: false,
+              },
+              inputFS: overlayFS,
+              featureFlags: {idealGraphSetWorkCuts},
+            },
+          );
+
+          let layout = describeBundleLayout(b);
+          assert.equal(hashString(layout), expected, layout);
+        });
+      }
+    });
+  }
 });
 
 function generateModuleGraph(
