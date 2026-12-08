@@ -439,9 +439,7 @@ export const DEFAULT_FEATURE_FLAGS = {
   fixExportStarNamespaceOverwrite: process.env.ATLASPACK_BUILD_ENV === 'test',
 
   /**
-   * Share one environment object per distinct environment when converting the
-   * v3 asset graph, instead of keeping a separate copy on every asset and
-   * dependency node.
+   * Share one environment object per distinct environment in the v3 asset graph.
    *
    * @author Prageeth Silva <psilva2@atlassian.com>
    * @since 2026-12-08
