@@ -15,6 +15,7 @@ import {setEqual} from '@atlaspack/utils';
 import logger from '@atlaspack/logger';
 import {md, convertSourceLocationToHighlight} from '@atlaspack/diagnostic';
 import {instrument} from '@atlaspack/logger';
+import {getFeatureFlag} from '@atlaspack/feature-flags';
 import {BundleBehavior, Priority, SpecifierType} from './types';
 import {fromProjectPathRelative, fromProjectPath} from './projectPath';
 
@@ -627,6 +628,12 @@ function propagateSymbolsDown(
   ]);
   let queue = new Set([setPop(unreachedAssets)]);
 
+  // An asset is revisited whenever one of its incoming dependencies changes, and a
+  // shared asset can have thousands of them. The graph's edges do not change during
+  // this traversal, so build each asset's incoming dependency list once.
+  let incomingDepsOnce = getFeatureFlag('symbolPropagationIncomingDepsOnce');
+  let incomingDepsByAsset = new Map<NodeId, ReadonlyArray<DependencyNode>>();
+
   while (queue.size > 0) {
     let queuedNodeId = setPop(queue);
     unreachedAssets.delete(queuedNodeId);
@@ -639,11 +646,20 @@ function propagateSymbolsDown(
       wasNodeDirty = node.usedSymbolsDownDirty;
       node.usedSymbolsDownDirty = false;
     } else if (node.type === 'asset' && node.usedSymbolsDownDirty) {
-      visit(
-        node,
-        incomingDependencyNodesFromAsset(assetGraph, node.value),
-        dependencyNodesFromIds(assetGraph, outgoing),
-      );
+      if (incomingDepsOnce) {
+        let incoming = incomingDepsByAsset.get(queuedNodeId);
+        if (incoming == null) {
+          incoming = incomingDependencyNodesFromAsset(assetGraph, node.value);
+          incomingDepsByAsset.set(queuedNodeId, incoming);
+        }
+        visit(node, incoming, dependencyNodesFromIds(assetGraph, outgoing));
+      } else {
+        visit(
+          node,
+          incomingDependencyNodesFromAsset(assetGraph, node.value),
+          dependencyNodesFromIds(assetGraph, outgoing),
+        );
+      }
       node.usedSymbolsDownDirty = false;
     }
 

@@ -1,4 +1,5 @@
 import assert from 'assert';
+import {createHash} from 'crypto';
 import invariant from 'assert';
 import nullthrows from 'nullthrows';
 import type {FilePath, SourceLocation, Meta, Symbol} from '@atlaspack/types';
@@ -6,6 +7,7 @@ import type {ContentKey, NodeId} from '@atlaspack/graph';
 import type {Diagnostic} from '@atlaspack/diagnostic';
 import ThrowableDiagnostic from '@atlaspack/diagnostic';
 import {setEqual} from '@atlaspack/utils';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 import AssetGraph, {
   nodeFromAssetGroup,
   nodeFromDep,
@@ -459,7 +461,7 @@ function changeAsset(
 // process.env.ATLASPACK_DUMP_GRAPHVIZ = '';
 // process.env.ATLASPACK_DUMP_GRAPHVIZ = 'symbols';
 
-describe('SymbolPropagation', () => {
+const symbolPropagationTests = () => {
   it('basic tree', async () => {
     // prettier-ignore
     await testPropagation(
@@ -764,4 +766,263 @@ describe('SymbolPropagation', () => {
       ],
     );
   });
+};
+
+const FLAG_STATES: Array<{symbolPropagationIncomingDepsOnce: boolean}> = [
+  false,
+  true,
+].map((symbolPropagationIncomingDepsOnce) => ({
+  symbolPropagationIncomingDepsOnce,
+}));
+
+// Runs `fn` in a describe block with the given feature flags set.
+function describeWithFlags(
+  title: string,
+  flags: (typeof FLAG_STATES)[number],
+  fn: () => void,
+) {
+  describe(`${title} (${JSON.stringify(flags)})`, () => {
+    beforeEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, ...flags});
+    });
+
+    afterEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+    });
+
+    fn();
+  });
+}
+
+for (let flags of FLAG_STATES) {
+  describeWithFlags('SymbolPropagation', flags, () => symbolPropagationTests());
+}
+
+type AssetSpec = [
+  FilePath,
+  Array<[symbol, {local: symbol}]> | null | undefined,
+  boolean,
+];
+type DependencySpec = [
+  FilePath,
+  FilePath,
+  Array<[symbol, {local: symbol; isWeak: boolean}]> | null | undefined,
+];
+
+// Deterministic PRNG so that every run builds the same graphs.
+function mulberry32(seed: number): () => number {
+  return () => {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// A random graph with shared assets (several parents), reexports, namespace
+// imports, cleared symbols, missing symbols and cycles.
+function randomGraphSpec(seed: number): {
+  assets: Array<AssetSpec>;
+  dependencies: Array<DependencySpec>;
+} {
+  let random = mulberry32(seed);
+  let count = 4 + Math.floor(random() * 10);
+  let names = ['index'];
+  for (let i = 1; i < count; i++) names.push('m' + i);
+
+  let assetSymbols: Array<Array<[symbol, {local: symbol}]> | null> = names.map(
+    (name, i) => {
+      if (i === 0) return [];
+      if (random() < 0.1) return null;
+      let exports: Array<[symbol, {local: symbol}]> = [];
+      let exportCount = Math.floor(random() * 4);
+      for (let j = 0; j < exportCount; j++) {
+        exports.push(['e' + j, {local: `${name}$e${j}`}]);
+      }
+      if (random() < 0.3) exports.push(['default', {local: `${name}$default`}]);
+      return exports;
+    },
+  );
+
+  let edges = new Set<string>();
+  let edgeList: Array<[number, number]> = [];
+  let addEdge = (from: number, to: number) => {
+    let key = from + ':' + to;
+    if (from === to || edges.has(key)) return;
+    edges.add(key);
+    edgeList.push([from, to]);
+  };
+  for (let to = 1; to < count; to++) {
+    // At least one parent, so that every asset is reachable from the entry.
+    addEdge(Math.floor(random() * to), to);
+    let extra = Math.floor(random() * 3);
+    for (let k = 0; k < extra; k++) {
+      let from = Math.floor(random() * count);
+      addEdge(from, to);
+    }
+  }
+
+  let dependencies: Array<DependencySpec> = edgeList.map(([from, to]) => {
+    let fromPath = '/' + names[from] + '.js';
+    let toPath = '/' + names[to] + '.js';
+    if (random() < 0.1) return [fromPath, toPath, null];
+    let symbols: Array<[symbol, {local: symbol; isWeak: boolean}]> = [];
+    for (let [exported] of assetSymbols[to] ?? []) {
+      if (random() < 0.5) continue;
+      let local = `${names[from]}$${names[to]}$${exported}`;
+      let isWeak = random() < 0.5;
+      symbols.push([exported, {local, isWeak}]);
+      let sourceSymbols = assetSymbols[from];
+      if (isWeak && from !== 0 && sourceSymbols && random() < 0.5) {
+        sourceSymbols.push([`re_${names[to]}_${exported}`, {local}]);
+      }
+    }
+    if (random() < 0.1) {
+      symbols.push([
+        '*',
+        {local: `${names[from]}$${names[to]}$ns`, isWeak: false},
+      ]);
+    }
+    if (random() < 0.05) {
+      symbols.push([
+        'missing',
+        {local: `${names[from]}$missing`, isWeak: false},
+      ]);
+    }
+    return [fromPath, toPath, symbols];
+  });
+
+  let assets: Array<AssetSpec> = names.map((name, i) => [
+    '/' + name + '.js',
+    assetSymbols[i],
+    i === 0 || random() < 0.3,
+  ]);
+  return {assets, dependencies};
+}
+
+// Everything symbol propagation writes, in the order packagers iterate it.
+function dumpSymbolState(
+  graph: AssetGraph,
+  errors: Map<NodeId, Array<Diagnostic>>,
+): string {
+  let nodes: Array<unknown> = [];
+  for (let node of graph.nodes) {
+    if (node?.type === 'asset') {
+      nodes.push([
+        'asset',
+        fromProjectPathUnix(node.value.filePath),
+        [...node.usedSymbols],
+        node.value.symbols ? [...node.value.symbols.keys()] : null,
+      ]);
+    } else if (node?.type === 'dependency') {
+      nodes.push([
+        'dependency',
+        node.value.sourcePath ?? null,
+        node.value.specifier,
+        [...node.usedSymbolsDown],
+        [...node.usedSymbolsUp].map(([s, resolved]: [any, any]) => [
+          s,
+          resolved ? [resolved.asset, resolved.symbol ?? null] : null,
+        ]),
+        node.excluded,
+      ]);
+    }
+  }
+  let errorList = [...errors].map(([nodeId, diagnostics]: [any, any]) => [
+    nodeId,
+    diagnostics.map((d: Diagnostic) => d.message),
+  ]);
+  return JSON.stringify([nodes, errorList]);
+}
+
+for (let flags of FLAG_STATES) {
+  describeWithFlags('propagateSymbols output', flags, () => {
+    // Digests of the full symbol state after propagating over random graphs. They
+    // pin the exact data and iteration order that packagers read.
+    it('is unchanged for random graphs', () => {
+      let digests = [];
+      for (let seed = 1; seed <= 40; seed++) {
+        let {assets, dependencies} = randomGraphSpec(seed);
+        let {graph, changedAssets} = createAssetGraph(assets, dependencies);
+        let errors = propagateSymbols({
+          options: DEFAULT_OPTIONS,
+          assetGraph: graph,
+          changedAssetsPropagation: new Set(changedAssets.keys()),
+          assetGroupsWithRemovedParents: new Set(),
+          previousErrors: undefined,
+        });
+        digests.push(
+          createHash('sha256')
+            .update(dumpSymbolState(graph, errors))
+            .digest('hex')
+            .slice(0, 12),
+        );
+      }
+      assert.deepEqual(digests, EXPECTED_RANDOM_GRAPH_DIGESTS);
+    });
+  });
+}
+
+describe('symbolPropagationIncomingDepsOnce', () => {
+  afterEach(() => {
+    setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+  });
+
+  // Propagates over the random graphs and reports how many times the incoming
+  // dependencies of an asset were read, which is what the flag changes, plus
+  // the resulting symbol state, which it must not change.
+  function propagate(symbolPropagationIncomingDepsOnce: boolean): {
+    reads: number;
+    state: string;
+  } {
+    setFeatureFlags({
+      ...DEFAULT_FEATURE_FLAGS,
+      symbolPropagationIncomingDepsOnce,
+    });
+
+    let reads = 0;
+    let state = '';
+    for (let seed = 1; seed <= 40; seed++) {
+      let {assets, dependencies} = randomGraphSpec(seed);
+      let {graph, changedAssets} = createAssetGraph(assets, dependencies);
+      let getIncomingDependencies = graph.getIncomingDependencies.bind(graph);
+      graph.getIncomingDependencies = (asset: Asset) => {
+        reads++;
+        return getIncomingDependencies(asset);
+      };
+      let errors = propagateSymbols({
+        options: DEFAULT_OPTIONS,
+        assetGraph: graph,
+        changedAssetsPropagation: new Set(changedAssets.keys()),
+        assetGroupsWithRemovedParents: new Set(),
+        previousErrors: undefined,
+      });
+      state += dumpSymbolState(graph, errors);
+    }
+    return {reads, state};
+  }
+
+  it('reads an asset incoming dependencies fewer times for the same result', () => {
+    let off = propagate(false);
+    let on = propagate(true);
+
+    assert.equal(on.state, off.state);
+    assert(
+      on.reads < off.reads,
+      `${on.reads} reads with the flag on, ${off.reads} with it off`,
+    );
+  });
 });
+
+// prettier-ignore
+const EXPECTED_RANDOM_GRAPH_DIGESTS: Array<string> = [
+  '4f0b52a4dfba', '64156e91fe67', 'be12077710cd', '9619044ca084', '9ebcd984176c',
+  'dd692d12bd6f', '2088ba56e825', '9a64a8e4b74e', '1aba7e4c38fe', 'ccf2fe05d2e7',
+  '11a4b94d977a', '6ae1bcc1c6b4', 'e4462fca735b', '0ed4dd02d020', '02f9e6f449d4',
+  'eb3dc5c01153', '6a279131bc08', '47f6f0f5bc25', '15808f5ddf84', '90a5dd2539df',
+  '225b92aa006c', '7345712ed881', '6b8fd553ff6c', 'd363847c5f7e', '712968da7ced',
+  '9ad0cb92d2b0', '5116c8c96f79', '627e4f8d2b2d', 'da575b6d8553', '6108e2f13141',
+  '6a7f981a2af7', '9d9d20c490aa', 'b5cc371e32c2', '77ed0fcda34d', 'ce62e9d69377',
+  '4c80a44d398e', 'a0ac029edf54', '37f346a1a607', '517cf5c4c452', '1732d5bb9233',
+];
