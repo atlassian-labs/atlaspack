@@ -1,4 +1,5 @@
 import assert from 'assert';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 import NodeSourceMap from '../src/node';
 import {SOURCE_MAP_VERSION} from '../src/SourceMap';
 
@@ -66,6 +67,63 @@ describe('NodeSourceMap', () => {
         toBuffer: () => mockBuffer,
       } as any);
       assert.strictEqual(result, mockBuffer);
+    });
+  });
+
+  // Builds a bundle map the way a packager does: many small asset maps with overlapping
+  // names and sources, appended at line offsets, some sent through a buffer first.
+  function composeBundle() {
+    let bundle = new NodeSourceMap('/root');
+    let line = 0;
+    for (let i = 0; i < 60; i++) {
+      let asset = new NodeSourceMap('/root');
+      asset.addVLQMap({
+        version: 3,
+        sources: [`/root/src/f${i % 7}.js`, `src/shared${i % 3}.js`],
+        sourcesContent: [`content ${i % 7}`, null],
+        names: [`n${i % 11}`, `n${(i * 5) % 13}`, `name_${i % 4}`, ''],
+        mappings: 'AAAAA,CAACC;AACAC,EAAED;ACAFC',
+      } as any);
+      bundle.addName(`extra${i % 9}`);
+      bundle.addSource(`/root/src/extra${i % 5}.js`);
+      if (i % 3 === 0) {
+        bundle.addBuffer(asset.toBuffer(), line);
+      } else {
+        bundle.addSourceMap(asset, line);
+        assert.deepEqual(asset.getNames(), []);
+        assert.equal(asset.addName('n1'), 0);
+      }
+      line += 3;
+    }
+    let restored = new NodeSourceMap('/root', bundle.toBuffer());
+    assert.equal(restored.addName('n3'), restored.getNameIndex('n3'));
+    return {
+      buffer: bundle.toBuffer(),
+      names: bundle.getNames(),
+      sources: bundle.getSources(),
+      vlq: bundle.toVLQ(),
+      restoredNames: restored.getNames(),
+    };
+  }
+
+  describe('sourceMapNameIndex', () => {
+    afterEach(() => {
+      setFeatureFlags(DEFAULT_FEATURE_FLAGS);
+    });
+
+    it('interns names and sources the same way with the flag off and on', () => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, sourceMapNameIndex: false});
+      let off = composeBundle();
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, sourceMapNameIndex: true});
+      let on = composeBundle();
+
+      assert.equal(new Set(off.names).size, off.names.length);
+      assert.equal(new Set(off.sources).size, off.sources.length);
+      assert.deepEqual(on.names, off.names);
+      assert.deepEqual(on.sources, off.sources);
+      assert.deepEqual(on.vlq, off.vlq);
+      assert.deepEqual(on.restoredNames, off.restoredNames);
+      assert(on.buffer.equals(off.buffer), 'toBuffer() differs');
     });
   });
 });
