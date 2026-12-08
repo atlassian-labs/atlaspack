@@ -23,6 +23,7 @@ import type {
   AssetGraphRequestResult,
 } from './AssetGraphRequest';
 import {toEnvironmentRef} from '../EnvironmentManager';
+import type {EnvironmentRef} from '../EnvironmentManager';
 import {getEnvironmentHash} from '../Environment';
 import dumpGraphToGraphViz from '../dumpGraphToGraphViz';
 import assert from 'assert';
@@ -283,6 +284,24 @@ export function getAssetGraph(
     return envId;
   };
 
+  // Each node is parsed separately, so equal environments arrive as separate
+  // objects. Keep one per distinct environment.
+  let v3ShareEnvironments = getFeatureFlag('v3ShareEnvironments');
+  let sharedEnvs = new Map<string, EnvironmentRef>();
+  let shareEnv = (env: Environment): EnvironmentRef => {
+    let key = JSON.stringify(env);
+    let ref = sharedEnvs.get(key);
+    if (ref == null) {
+      env.id = getFeatureFlag('environmentDeduplication')
+        ? // TODO: Rust can do this and avoid copying a significant amount of data over
+          getEnvironmentHash(env)
+        : getEnvId(env);
+      ref = toEnvironmentRef(env);
+      sharedEnvs.set(key, ref);
+    }
+    return ref;
+  };
+
   function describeNode(node: AssetGraphNode): Record<string, unknown> {
     const base = {type: node.type, id: node.id};
     if (node.type === 'asset') {
@@ -448,13 +467,18 @@ export function getAssetGraph(
 
       asset.committed = true;
       asset.contentKey = id;
-      asset.env.id = getFeatureFlag('environmentDeduplication')
-        ? // TODO: Rust can do this and avoid copying a significant amount of data over
-          getEnvironmentHash(asset.env)
-        : getEnvId(asset.env);
-      asset.mapKey = `map:${asset.id}`;
+      if (v3ShareEnvironments) {
+        asset.env = shareEnv(asset.env);
+        asset.mapKey = `map:${asset.id}`;
+      } else {
+        asset.env.id = getFeatureFlag('environmentDeduplication')
+          ? // TODO: Rust can do this and avoid copying a significant amount of data over
+            getEnvironmentHash(asset.env)
+          : getEnvId(asset.env);
+        asset.mapKey = `map:${asset.id}`;
 
-      asset.env = toEnvironmentRef(asset.env);
+        asset.env = toEnvironmentRef(asset.env);
+      }
 
       // This is populated later when we map the edges between assets and dependencies
       asset.dependencies = new Map();
@@ -482,11 +506,15 @@ export function getAssetGraph(
       let {dependency, id} = node.value;
 
       dependency.id = id;
-      dependency.env.id = getFeatureFlag('environmentDeduplication')
-        ? // TODO: Rust can do this and avoid copying a significant amount of data over
-          getEnvironmentHash(dependency.env)
-        : getEnvId(dependency.env);
-      dependency.env = toEnvironmentRef(dependency.env);
+      if (v3ShareEnvironments) {
+        dependency.env = shareEnv(dependency.env);
+      } else {
+        dependency.env.id = getFeatureFlag('environmentDeduplication')
+          ? // TODO: Rust can do this and avoid copying a significant amount of data over
+            getEnvironmentHash(dependency.env)
+          : getEnvId(dependency.env);
+        dependency.env = toEnvironmentRef(dependency.env);
+      }
 
       if (dependency.symbols != null) {
         dependency.symbols = new Map(dependency.symbols?.map(mapSymbols));
