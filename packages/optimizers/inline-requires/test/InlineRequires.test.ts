@@ -1,4 +1,5 @@
 import assert from 'assert';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 
 const CONFIG = Symbol.for('parcel-plugin-config');
 
@@ -50,9 +51,56 @@ const asset = (id: string, sideEffects: boolean): Node => ({
   value: {id, sideEffects},
 });
 
+function setCacheKeyFlag(inlineRequiresConfigCacheKey: boolean) {
+  setFeatureFlags({...DEFAULT_FEATURE_FLAGS, inlineRequiresConfigCacheKey});
+}
+
 describe('InlineRequires', () => {
+  afterEach(() => {
+    setFeatureFlags(DEFAULT_FEATURE_FLAGS);
+  });
+
   describe('loadBundleConfig', () => {
+    for (let flag of [false, true]) {
+      it(`gives every bundle the side-effecting asset ids (inlineRequiresConfigCacheKey: ${String(flag)})`, () => {
+        setCacheKeyFlag(flag);
+        let configs = loadBundleConfigs(
+          [
+            asset('1', true),
+            {type: 'dependency', value: {id: 'd', sideEffects: true}},
+            asset('2', false),
+            asset('3', true),
+          ],
+          3,
+        );
+
+        for (let {ids} of configs) {
+          assert.deepEqual(ids, ['p1', 'p3']);
+        }
+      });
+
+      it(`gives an empty id set when the first bundle is not optimized (inlineRequiresConfigCacheKey: ${String(flag)})`, () => {
+        setCacheKeyFlag(flag);
+        let configs = loadBundleConfigs([asset('1', true)], 2, false);
+
+        for (let {ids} of configs) {
+          assert.deepEqual(ids, []);
+        }
+      });
+    }
+
+    it('sets no cache key when inlineRequiresConfigCacheKey is off', () => {
+      setCacheKeyFlag(false);
+      let configs = loadBundleConfigs([asset('1', true)], 3);
+
+      assert.deepEqual(
+        configs.map(({cacheKey}) => cacheKey),
+        [undefined, undefined, undefined],
+      );
+    });
+
     it('gives every bundle the side-effecting asset ids and the same cache key', () => {
+      setCacheKeyFlag(true);
       let configs = loadBundleConfigs(
         [
           asset('1', true),
@@ -71,6 +119,7 @@ describe('InlineRequires', () => {
     });
 
     it('sets a different cache key for a different set of ids', () => {
+      setCacheKeyFlag(true);
       let keyFor = (nodes: Array<Node>) =>
         loadBundleConfigs(nodes, 1)[0].cacheKey;
 
@@ -84,6 +133,7 @@ describe('InlineRequires', () => {
     });
 
     it('gives an empty id set and its cache key when the first bundle is not optimized', () => {
+      setCacheKeyFlag(true);
       let configs = loadBundleConfigs([asset('1', true)], 2, false);
       let empty = loadBundleConfigs([], 1)[0];
 

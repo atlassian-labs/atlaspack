@@ -1,6 +1,9 @@
 import {Optimizer} from '@atlaspack/plugin';
+import {getFeatureFlag} from '@atlaspack/feature-flags';
 import {hashString, runInlineRequiresOptimizerAsync} from '@atlaspack/rust';
+import nullthrows from 'nullthrows';
 import SourceMap from '@atlaspack/source-map';
+import type {BundleGraph, NamedBundle, PluginTracer} from '@atlaspack/types';
 
 // Computed for the first bundle and shared by every bundle in the build.
 let assetPublicIdsWithSideEffects: Set<string> | null = null;
@@ -12,8 +15,55 @@ type BundleConfig = {
   assetPublicIdsWithSideEffects: Set<string>;
 };
 
+type LoadBundleConfigOpts = {
+  bundle: NamedBundle;
+  bundleGraph: BundleGraph<NamedBundle>;
+  tracer: PluginTracer;
+};
+
+// The bundle config without a cache key, used when the
+// inlineRequiresConfigCacheKey feature flag is off.
+function loadBundleConfigWithoutCacheKey({
+  bundle,
+  bundleGraph,
+  tracer,
+}: LoadBundleConfigOpts): BundleConfig {
+  if (assetPublicIdsWithSideEffects !== null) {
+    return {assetPublicIdsWithSideEffects};
+  }
+
+  assetPublicIdsWithSideEffects = new Set<string>();
+
+  if (!bundle.env.shouldOptimize) {
+    return {assetPublicIdsWithSideEffects};
+  }
+
+  const measurement = tracer.createMeasurement(
+    '@atlaspack/optimizer-inline-requires',
+    'generatePublicIdToAssetSideEffects',
+    bundle.name,
+  );
+
+  bundleGraph.traverse((node) => {
+    if (node.type === 'asset' && node.value.sideEffects) {
+      const publicId = bundleGraph.getAssetPublicId(node.value);
+      let sideEffectsMap = nullthrows(assetPublicIdsWithSideEffects);
+      sideEffectsMap.add(publicId);
+    }
+  });
+
+  measurement && measurement.end();
+
+  return {assetPublicIdsWithSideEffects};
+}
+
 module.exports = new Optimizer<never, BundleConfig>({
-  loadBundleConfig({bundle, bundleGraph, config, tracer}): BundleConfig {
+  loadBundleConfig(opts): BundleConfig {
+    if (!getFeatureFlag('inlineRequiresConfigCacheKey')) {
+      return loadBundleConfigWithoutCacheKey(opts);
+    }
+
+    let {bundle, bundleGraph, config, tracer} = opts;
     if (assetPublicIdsWithSideEffects === null) {
       let publicIds = new Set<string>();
 
