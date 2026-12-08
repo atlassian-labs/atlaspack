@@ -437,6 +437,14 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @author mattcompiles <mjones4@atlassian.com>
    */
   fixExportStarNamespaceOverwrite: process.env.ATLASPACK_BUILD_ENV === 'test',
+
+  /**
+   * Write single-chunk bundles as slices in replaceStream and stop copying chunks in TapStream.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  writeZeroCopy: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;
