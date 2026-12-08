@@ -964,6 +964,57 @@ for (let flags of FLAG_STATES) {
   });
 }
 
+describe('symbolPropagationIncomingDepsOnce', () => {
+  afterEach(() => {
+    setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+  });
+
+  // Propagates over the random graphs and reports how many times the incoming
+  // dependencies of an asset were read, which is what the flag changes, plus
+  // the resulting symbol state, which it must not change.
+  function propagate(symbolPropagationIncomingDepsOnce: boolean): {
+    reads: number;
+    state: string;
+  } {
+    setFeatureFlags({
+      ...DEFAULT_FEATURE_FLAGS,
+      symbolPropagationIncomingDepsOnce,
+    });
+
+    let reads = 0;
+    let state = '';
+    for (let seed = 1; seed <= 40; seed++) {
+      let {assets, dependencies} = randomGraphSpec(seed);
+      let {graph, changedAssets} = createAssetGraph(assets, dependencies);
+      let getIncomingDependencies = graph.getIncomingDependencies.bind(graph);
+      graph.getIncomingDependencies = (asset: Asset) => {
+        reads++;
+        return getIncomingDependencies(asset);
+      };
+      let errors = propagateSymbols({
+        options: DEFAULT_OPTIONS,
+        assetGraph: graph,
+        changedAssetsPropagation: new Set(changedAssets.keys()),
+        assetGroupsWithRemovedParents: new Set(),
+        previousErrors: undefined,
+      });
+      state += dumpSymbolState(graph, errors);
+    }
+    return {reads, state};
+  }
+
+  it('reads an asset incoming dependencies fewer times for the same result', () => {
+    let off = propagate(false);
+    let on = propagate(true);
+
+    assert.equal(on.state, off.state);
+    assert(
+      on.reads < off.reads,
+      `${on.reads} reads with the flag on, ${off.reads} with it off`,
+    );
+  });
+});
+
 // prettier-ignore
 const EXPECTED_RANDOM_GRAPH_DIGESTS: Array<string> = [
   '4f0b52a4dfba', '64156e91fe67', 'be12077710cd', '9619044ca084', '9ebcd984176c',
