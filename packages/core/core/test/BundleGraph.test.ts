@@ -13,6 +13,7 @@ import AssetGraph, {nodeFromAssetGroup} from '../src/AssetGraph';
 import {createAsset as _createAsset, AssetOptions} from '../src/assetUtils';
 import {createDependency as _createDependency} from '../src/Dependency';
 import {toProjectPath} from '../src/projectPath';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 
 function createAsset(opts: AssetOptions) {
   return _createAsset('/', opts);
@@ -48,87 +49,127 @@ describe('BundleGraph', () => {
     );
   });
 
-  describe('getReferencedAssets', () => {
-    it('finds assets whose dependency is in a reachable bundle of the same type and context', () => {
-      // a (js) -> group -> c (css) -> group -> b (js): b has the dependency on x but not x.
-      let g = new TestBundleGraphBuilder();
-      let x = g.asset('x');
-      let y = g.asset('y');
-      let depX = g.dependency('dep-x', x);
-      let depY = g.dependency('dep-y', y);
-      let a = g.bundle('a', {assets: [x, y]});
-      let c = g.bundle('c', {type: 'css'});
-      let b = g.bundle('b', {dependencies: [depX]});
-      let w = g.bundle('w', {
-        dependencies: [depY],
-        env: g.workerEnv,
+  for (let referencedAssetsByBundle of [false, true]) {
+    describe(`getReferencedAssets (referencedAssetsByBundle: ${referencedAssetsByBundle})`, () => {
+      beforeEach(() => {
+        setFeatureFlags({...DEFAULT_FEATURE_FLAGS, referencedAssetsByBundle});
       });
-      g.group('a', [a]);
-      g.childGroup(a, 'c', [c, w]);
-      g.childGroup(c, 'b', [b]);
 
-      let bundleGraph = g.build();
-      assert.deepEqual(ids(bundleGraph.getReferencedAssets(a)), ['x']);
-      assert.deepEqual(ids(referenceGetReferencedAssets(bundleGraph, a)), [
-        'x',
-      ]);
-    });
-
-    it('does not count a bundle that also contains the asset', () => {
-      let g = new TestBundleGraphBuilder();
-      let x = g.asset('x');
-      let depX = g.dependency('dep-x', x);
-      let a = g.bundle('a', {assets: [x]});
-      let b = g.bundle('b', {dependencies: [depX]});
-      g.group('a', [a]);
-      g.childGroup(a, 'b', [b]);
-      assert.deepEqual(ids(g.build().getReferencedAssets(a)), ['x']);
-
-      let h = new TestBundleGraphBuilder();
-      let x2 = h.asset('x');
-      let depX2 = h.dependency('dep-x', x2);
-      let a2 = h.bundle('a', {assets: [x2], targetIndex: 0});
-      // Same asset in a bundle of another target, so the fast check does not apply.
-      let b2 = h.bundle('b', {
-        assets: [x2],
-        dependencies: [depX2],
-        targetIndex: 1,
+      afterEach(() => {
+        setFeatureFlags(DEFAULT_FEATURE_FLAGS);
       });
-      h.group('a', [a2]);
-      h.childGroup(a2, 'b', [b2]);
-      assert.deepEqual(ids(h.build().getReferencedAssets(a2)), []);
-    });
 
-    it('matches the bundle-by-bundle scan on random bundle graphs', () => {
-      let expensiveHits = 0;
-      let expensiveMisses = 0;
-      for (let seed = 1; seed <= 400; seed++) {
-        let {bundleGraph, bundles} = createRandomBundleGraph(seed);
-        for (let bundle of bundles) {
-          let expected = referenceGetReferencedAssets(bundleGraph, bundle);
-          let actual = bundleGraph.getReferencedAssets(bundle);
-          assert.deepEqual(
-            ids(actual),
-            ids(expected),
-            `seed ${seed}, bundle ${bundle.id}`,
-          );
-
-          bundleGraph.traverseAssets(bundle, (asset) => {
-            if (bundleGraph.isAssetReferencedFastCheck(bundle, asset) == null) {
-              if (actual.has(asset)) {
-                expensiveHits++;
-              } else {
-                expensiveMisses++;
-              }
-            }
-          });
+      it('uses the implementation selected by the flag', () => {
+        let g = new TestBundleGraphBuilder();
+        let x = g.asset('x');
+        let depX = g.dependency('dep-x', x);
+        let a = g.bundle('a', {assets: [x]});
+        let b = g.bundle('b', {dependencies: [depX]});
+        g.group('a', [a]);
+        g.childGroup(a, 'b', [b]);
+        let bundleGraph: any = g.build();
+        let calls: Array<string> = [];
+        for (let name of [
+          '_getReferencedAssetsByBundle',
+          '_getReferencedAssetsByScan',
+        ]) {
+          let original = bundleGraph[name];
+          bundleGraph[name] = (...args: any) => {
+            calls.push(name);
+            return original.apply(bundleGraph, args);
+          };
         }
-      }
-      // The graphs exercise both outcomes of the expensive check.
-      assert(expensiveHits > 100, `expensive hits: ${expensiveHits}`);
-      assert(expensiveMisses > 100, `expensive misses: ${expensiveMisses}`);
+        assert.deepEqual(ids(bundleGraph.getReferencedAssets(a)), ['x']);
+        assert.deepEqual(calls, [
+          referencedAssetsByBundle
+            ? '_getReferencedAssetsByBundle'
+            : '_getReferencedAssetsByScan',
+        ]);
+      });
+
+      it('finds assets whose dependency is in a reachable bundle of the same type and context', () => {
+        // a (js) -> group -> c (css) -> group -> b (js): b has the dependency on x but not x.
+        let g = new TestBundleGraphBuilder();
+        let x = g.asset('x');
+        let y = g.asset('y');
+        let depX = g.dependency('dep-x', x);
+        let depY = g.dependency('dep-y', y);
+        let a = g.bundle('a', {assets: [x, y]});
+        let c = g.bundle('c', {type: 'css'});
+        let b = g.bundle('b', {dependencies: [depX]});
+        let w = g.bundle('w', {
+          dependencies: [depY],
+          env: g.workerEnv,
+        });
+        g.group('a', [a]);
+        g.childGroup(a, 'c', [c, w]);
+        g.childGroup(c, 'b', [b]);
+
+        let bundleGraph = g.build();
+        assert.deepEqual(ids(bundleGraph.getReferencedAssets(a)), ['x']);
+        assert.deepEqual(ids(referenceGetReferencedAssets(bundleGraph, a)), [
+          'x',
+        ]);
+      });
+
+      it('does not count a bundle that also contains the asset', () => {
+        let g = new TestBundleGraphBuilder();
+        let x = g.asset('x');
+        let depX = g.dependency('dep-x', x);
+        let a = g.bundle('a', {assets: [x]});
+        let b = g.bundle('b', {dependencies: [depX]});
+        g.group('a', [a]);
+        g.childGroup(a, 'b', [b]);
+        assert.deepEqual(ids(g.build().getReferencedAssets(a)), ['x']);
+
+        let h = new TestBundleGraphBuilder();
+        let x2 = h.asset('x');
+        let depX2 = h.dependency('dep-x', x2);
+        let a2 = h.bundle('a', {assets: [x2], targetIndex: 0});
+        // Same asset in a bundle of another target, so the fast check does not apply.
+        let b2 = h.bundle('b', {
+          assets: [x2],
+          dependencies: [depX2],
+          targetIndex: 1,
+        });
+        h.group('a', [a2]);
+        h.childGroup(a2, 'b', [b2]);
+        assert.deepEqual(ids(h.build().getReferencedAssets(a2)), []);
+      });
+
+      it('matches the bundle-by-bundle scan on random bundle graphs', () => {
+        let expensiveHits = 0;
+        let expensiveMisses = 0;
+        for (let seed = 1; seed <= 400; seed++) {
+          let {bundleGraph, bundles} = createRandomBundleGraph(seed);
+          for (let bundle of bundles) {
+            let expected = referenceGetReferencedAssets(bundleGraph, bundle);
+            let actual = bundleGraph.getReferencedAssets(bundle);
+            assert.deepEqual(
+              ids(actual),
+              ids(expected),
+              `seed ${seed}, bundle ${bundle.id}`,
+            );
+
+            bundleGraph.traverseAssets(bundle, (asset) => {
+              if (
+                bundleGraph.isAssetReferencedFastCheck(bundle, asset) == null
+              ) {
+                if (actual.has(asset)) {
+                  expensiveHits++;
+                } else {
+                  expensiveMisses++;
+                }
+              }
+            });
+          }
+        }
+        // The graphs exercise both outcomes of the expensive check.
+        assert(expensiveHits > 100, `expensive hits: ${expensiveHits}`);
+        assert(expensiveMisses > 100, `expensive misses: ${expensiveMisses}`);
+      });
     });
-  });
+  }
 });
 
 function getAssets(bundleGraph: any) {
