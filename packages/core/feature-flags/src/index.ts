@@ -447,6 +447,14 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @since 2026-12-08
    */
   symbolPropagationLiveSetPop: false,
+
+  /**
+   * Compute bundle content hashes in getBundleGraphHash without per-node allocations.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  bundleGraphHashFast: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;

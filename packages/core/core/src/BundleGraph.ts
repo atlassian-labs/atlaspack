@@ -150,7 +150,7 @@ export default class BundleGraph {
   _bundlePublicIds /*: Set<string> */ = new Set<string>();
   _conditions /*: Map<string, Condition> */ = new Map<string, Condition>();
   /**
-   * Scratch space for getContentHash, indexed by node id. A node is visited, or
+   * Scratch space for _getContentHashFast, indexed by node id. A node is visited, or
    * contained in the bundle being hashed, when its slot holds the current epoch.
    */
   _contentHashVisited: Uint32Array = new Uint32Array(0);
@@ -2485,6 +2485,32 @@ export default class BundleGraph {
       return existingHash;
     }
 
+    if (getFeatureFlag('bundleGraphHashFast')) {
+      let hashHex = this._getContentHashFast(bundle);
+      this._bundleContentHashes.set(bundle.id, hashHex);
+      return hashHex;
+    }
+
+    let hash = new Hash();
+    // TODO: sort??
+    this.traverseAssets(bundle, (asset) => {
+      {
+        hash.writeString(
+          [this.getAssetPublicId(asset), asset.id, asset.outputHash].join(':'),
+        );
+      }
+    });
+
+    let hashHex = hash.finish();
+    this._bundleContentHashes.set(bundle.id, hashHex);
+    return hashHex;
+  }
+
+  /**
+   * Same value as the traverseAssets hash in getContentHash, without its
+   * per-node allocations. Used when `bundleGraphHashFast` is on.
+   */
+  _getContentHashFast(bundle: Bundle): string {
     // Hashes `publicId:id:outputHash` of each asset in traverseAssets order.
     // This is the same walk as traverseBundle, without its per-node allocations.
     let graph = this._graph;
@@ -2570,9 +2596,7 @@ export default class BundleGraph {
     }
 
     // One-shot xxh3 over the concatenation equals the streaming hash of the parts.
-    let hashHex = hashString(content);
-    this._bundleContentHashes.set(bundle.id, hashHex);
-    return hashHex;
+    return hashString(content);
   }
 
   getInlineBundles(bundle: Bundle): Array<Bundle> {
