@@ -437,6 +437,14 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @author mattcompiles <mjones4@atlassian.com>
    */
   fixExportStarNamespaceOverwrite: process.env.ATLASPACK_BUILD_ENV === 'test',
+
+  /**
+   * Intern source map names and sources through a hash index instead of a linear scan.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  sourceMapNameIndex: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;

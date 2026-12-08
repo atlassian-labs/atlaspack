@@ -107,6 +107,9 @@ pub struct SourceMap {
   inner: SourceMapInner,
   name_index: StrIndex,
   source_index: StrIndex,
+  /// Intern names and sources through `name_index`/`source_index` instead of a linear scan.
+  /// Off by default; JS turns it on with the `sourceMapNameIndex` feature flag.
+  use_name_index: bool,
 }
 
 impl SourceMap {
@@ -116,7 +119,18 @@ impl SourceMap {
       inner: SourceMapInner::default(),
       name_index: StrIndex::default(),
       source_index: StrIndex::default(),
+      use_name_index: false,
     }
+  }
+
+  /// Turns the hash index for names and sources on or off. Both settings intern to the same
+  /// positions; the index only avoids the linear scan.
+  pub fn set_name_index(&mut self, enabled: bool) {
+    if !enabled {
+      self.name_index.clear();
+      self.source_index.clear();
+    }
+    self.use_name_index = enabled;
   }
 
   fn ensure_lines(&mut self, generated_line: usize) {
@@ -288,6 +302,20 @@ impl SourceMap {
 
   pub fn add_source(&mut self, source: &str) -> u32 {
     let relative_source = make_relative_path(self.project_root.as_str(), source);
+    if !self.use_name_index {
+      return match self
+        .inner
+        .sources
+        .iter()
+        .position(|s| relative_source.eq(s))
+      {
+        Some(i) => i as u32,
+        None => {
+          self.inner.sources.push(relative_source);
+          (self.inner.sources.len() - 1) as u32
+        }
+      };
+    }
     self.source_index.sync(&self.inner.sources);
     match self
       .source_index
@@ -315,7 +343,7 @@ impl SourceMap {
 
   pub fn get_source_index(&self, source: &str) -> Result<Option<u32>, SourceMapError> {
     let normalized_source = make_relative_path(self.project_root.as_str(), source);
-    if self.source_index.is_complete(&self.inner.sources) {
+    if self.use_name_index && self.source_index.is_complete(&self.inner.sources) {
       return Ok(
         self
           .source_index
@@ -346,6 +374,15 @@ impl SourceMap {
   }
 
   pub fn add_name(&mut self, name: &str) -> u32 {
+    if !self.use_name_index {
+      return match self.inner.names.iter().position(|s| name.eq(s)) {
+        Some(i) => i as u32,
+        None => {
+          self.inner.names.push(String::from(name));
+          (self.inner.names.len() - 1) as u32
+        }
+      };
+    }
     self.name_index.sync(&self.inner.names);
     match self.name_index.find(&self.inner.names, name) {
       Some(i) => i,
@@ -365,7 +402,7 @@ impl SourceMap {
   }
 
   pub fn get_name_index(&self, name: &str) -> Option<u32> {
-    if self.name_index.is_complete(&self.inner.names) {
+    if self.use_name_index && self.name_index.is_complete(&self.inner.names) {
       return self.name_index.find(&self.inner.names, name);
     }
     self
@@ -461,6 +498,7 @@ impl SourceMap {
       inner,
       name_index: StrIndex::default(),
       source_index: StrIndex::default(),
+      use_name_index: false,
     })
   }
 
@@ -472,7 +510,9 @@ impl SourceMap {
     self.inner.sources.reserve(sourcemap.inner.sources.len());
     let mut source_indexes = Vec::with_capacity(sourcemap.inner.sources.len());
     let sources = std::mem::take(&mut sourcemap.inner.sources);
-    sourcemap.source_index.clear();
+    if sourcemap.use_name_index {
+      sourcemap.source_index.clear();
+    }
     for s in sources.iter() {
       source_indexes.push(self.add_source(s));
     }
@@ -480,7 +520,9 @@ impl SourceMap {
     self.inner.names.reserve(sourcemap.inner.names.len());
     let mut names_indexes = Vec::with_capacity(sourcemap.inner.names.len());
     let names = std::mem::take(&mut sourcemap.inner.names);
-    sourcemap.name_index.clear();
+    if sourcemap.use_name_index {
+      sourcemap.name_index.clear();
+    }
     for n in names.iter() {
       names_indexes.push(self.add_name(n));
     }
@@ -764,6 +806,16 @@ impl SourceMap {
   }
 
   pub fn from_json(project_root: &Path, input: &str) -> Result<Self, SourceMapError> {
+    Self::from_json_with_name_index(project_root, input, false)
+  }
+
+  /// `from_json`, with the name/source index set as by `set_name_index` before the
+  /// mappings are added.
+  pub fn from_json_with_name_index(
+    project_root: &Path,
+    input: &str,
+    name_index: bool,
+  ) -> Result<Self, SourceMapError> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct JSONSourceMap<'a> {
@@ -786,6 +838,7 @@ impl SourceMap {
     }
 
     let mut sm = Self::new(project_root);
+    sm.set_name_index(name_index);
     sm.add_vlq_map(
       json.mappings.as_bytes(),
       json.sources,
@@ -920,8 +973,26 @@ mod tests {
     }
   }
 
+  // A new map with the name/source index set as the `sourceMapNameIndex` flag would set it.
+  fn new_map(root: &Path, name_index: bool) -> SourceMap {
+    let mut sm = SourceMap::new(root);
+    sm.set_name_index(name_index);
+    sm
+  }
+
+  fn map_from_buffer(root: &Path, buf: &[u8], name_index: bool) -> anyhow::Result<SourceMap> {
+    let mut sm = SourceMap::from_buffer(root, buf)?;
+    sm.set_name_index(name_index);
+    Ok(sm)
+  }
+
   #[test]
   fn indexed_interning_matches_linear_scan() -> anyhow::Result<()> {
+    interning_matches_linear_scan(false)?;
+    interning_matches_linear_scan(true)
+  }
+
+  fn interning_matches_linear_scan(name_index: bool) -> anyhow::Result<()> {
     // Deterministic pseudo-random sequence with many repeats; also includes "" and prefixes.
     let mut x: u64 = 0x9e3779b97f4a7c15;
     let mut next = || {
@@ -939,7 +1010,7 @@ mod tests {
       })
       .collect();
     let root = PathBuf::from("/root");
-    let mut sm = SourceMap::new(&root);
+    let mut sm = new_map(&root, name_index);
     let mut ref_names: Vec<String> = Vec::new();
     let mut ref_sources: Vec<String> = Vec::new();
     for _ in 0..20000 {
@@ -960,7 +1031,7 @@ mod tests {
 
     // Round trip through a buffer, then keep adding (lazy index rebuild).
     let buf = sm.to_buffer_vec()?;
-    let mut sm2 = SourceMap::from_buffer(&root, &buf)?;
+    let mut sm2 = map_from_buffer(&root, &buf, name_index)?;
     for _ in 0..5000 {
       let n = &pool[(next() % pool.len() as u64) as usize];
       assert_eq!(sm2.add_name(n), linear_add(&mut ref_names, n));
@@ -968,12 +1039,12 @@ mod tests {
     assert_eq!(sm2.get_names(), &ref_names);
 
     // add_sourcemap takes the donor's vectors; the donor must keep working afterwards.
-    let mut target = SourceMap::new(&root);
+    let mut target = new_map(&root, name_index);
     let mut ref_t: Vec<String> = Vec::new();
     for n in ["a", "b", "c"] {
       assert_eq!(target.add_name(n), linear_add(&mut ref_t, n));
     }
-    let mut donor = SourceMap::new(&root);
+    let mut donor = new_map(&root, name_index);
     for n in ["c", "d", "a", "e"] {
       donor.add_name(n);
     }
@@ -987,6 +1058,30 @@ mod tests {
     assert_eq!(donor.add_name("c"), 1);
     assert_eq!(donor.get_name_index("z"), Some(0));
     Ok(())
+  }
+
+  #[test]
+  fn name_index_off_by_default_and_when_disabled() {
+    let root = PathBuf::from("/root");
+    let mut sm = SourceMap::new(&root);
+    sm.add_name("a");
+    sm.add_source("/root/a.js");
+    assert_eq!(sm.name_index.indexed, 0);
+    assert_eq!(sm.source_index.indexed, 0);
+
+    sm.set_name_index(true);
+    assert_eq!(sm.add_name("b"), 1);
+    assert_eq!(sm.add_source("/root/b.js"), 1);
+    assert_eq!(sm.name_index.indexed, 2);
+    assert_eq!(sm.source_index.indexed, 2);
+
+    sm.set_name_index(false);
+    assert_eq!(sm.name_index.indexed, 0);
+    assert_eq!(sm.source_index.indexed, 0);
+    assert_eq!(sm.add_name("a"), 0);
+    assert_eq!(sm.add_name("c"), 2);
+    assert_eq!(sm.get_name_index("c"), Some(2));
+    assert_eq!(sm.name_index.indexed, 0);
   }
 
   // A mapping with its source and name resolved to strings, so it can be compared across maps
@@ -1153,8 +1248,13 @@ mod tests {
   }
 
   // A small map, optionally sent through a buffer so its index has to catch up lazily.
-  fn random_map(rng: &mut Rng, pool: usize, root: &Path) -> anyhow::Result<SourceMap> {
-    let mut sm = SourceMap::new(root);
+  fn random_map(
+    rng: &mut Rng,
+    pool: usize,
+    root: &Path,
+    name_index: bool,
+  ) -> anyhow::Result<SourceMap> {
+    let mut sm = new_map(root, name_index);
     let mut model = Model::new();
     for _ in 0..rng.below(12) {
       add_random_mapping(rng, pool, &mut sm, &mut model, true);
@@ -1164,7 +1264,7 @@ mod tests {
       assert_eq!(sm.add_name(&n), linear_add(&mut model.names, &n));
     }
     if rng.below(2) == 0 {
-      sm = SourceMap::from_buffer(root, &sm.to_buffer_vec()?)?;
+      sm = map_from_buffer(root, &sm.to_buffer_vec()?, name_index)?;
     }
     Ok(sm)
   }
@@ -1179,10 +1279,10 @@ mod tests {
     Ok(())
   }
 
-  fn run_script(seed: u64, steps: usize, pool: usize) -> anyhow::Result<()> {
+  fn run_script(seed: u64, steps: usize, pool: usize, name_index: bool) -> anyhow::Result<()> {
     let root = PathBuf::from("/root");
     let mut rng = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
-    let mut sm = SourceMap::new(&root);
+    let mut sm = new_map(&root, name_index);
     let mut model = Model::new();
 
     for step in 0..steps {
@@ -1218,7 +1318,7 @@ mod tests {
         6 | 7 => {
           // Packager shape: append a donor map at a line offset. The donor's vectors are
           // taken, so it must behave like an empty map afterwards.
-          let mut donor = random_map(&mut rng, pool, &root)?;
+          let mut donor = random_map(&mut rng, pool, &root, name_index)?;
           let donor_lines = resolve_lines(&donor);
           for s in donor.get_sources().clone() {
             linear_add(&mut model.sources, &s);
@@ -1248,7 +1348,7 @@ mod tests {
         }
         8 => {
           // Optimizer shape: map this map's original positions through another map.
-          let mut original = random_map(&mut rng, pool, &root)?;
+          let mut original = random_map(&mut rng, pool, &root, name_index)?;
           let original_names = original.get_names().clone();
           let original_sources = original.get_sources().clone();
           for s in original_sources.iter() {
@@ -1278,7 +1378,7 @@ mod tests {
           sm.extends(&mut original)?;
         }
         9 => {
-          sm = SourceMap::from_buffer(&root, &sm.to_buffer_vec()?)?;
+          sm = map_from_buffer(&root, &sm.to_buffer_vec()?, name_index)?;
         }
         _ => {
           // JSON round trip sorts each line by column; compare as a set of mappings.
@@ -1292,7 +1392,7 @@ mod tests {
             v
           };
           let json = sm.clone().to_json(None)?;
-          sm = SourceMap::from_json(&root, &json)?;
+          sm = SourceMap::from_json_with_name_index(&root, &json, name_index)?;
           assert_eq!(flat(&resolve_lines(&sm)), flat(&model.lines));
           model.lines = resolve_lines(&sm);
         }
@@ -1307,11 +1407,14 @@ mod tests {
   #[test]
   fn indexed_interning_matches_linear_model_on_random_scripts() -> anyhow::Result<()> {
     // Small pools force many duplicates; large pools grow the vectors past the donor sizes.
-    for seed in 1..=150 {
-      run_script(seed, 200, 12)?;
-    }
-    for seed in 151..=200 {
-      run_script(seed, 400, 500)?;
+    // Both settings of the `sourceMapNameIndex` flag must match the same model.
+    for name_index in [false, true] {
+      for seed in 1..=150 {
+        run_script(seed, 200, 12, name_index)?;
+      }
+      for seed in 151..=200 {
+        run_script(seed, 400, 500, name_index)?;
+      }
     }
     Ok(())
   }

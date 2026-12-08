@@ -361,7 +361,11 @@ export interface PackageOptions {
 
 export type JsSourceMap = SourceMap;
 export class SourceMap {
-  constructor(projectRoot: string, buffer?: Buffer | undefined | null);
+  constructor(
+    projectRoot: string,
+    buffer?: Buffer | undefined | null,
+    nameIndex?: boolean | undefined | null,
+  );
   addSource(source: string): number;
   getSource(sourceIndex: number): string;
   getSources(): Array<string>;
