@@ -471,6 +471,14 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @since 2026-12-08
    */
   sourceMapNameIndex: false,
+
+  /**
+   * Set a cache key on the inline-requires optimizer's shared bundle config.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  inlineRequiresConfigCacheKey: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;
