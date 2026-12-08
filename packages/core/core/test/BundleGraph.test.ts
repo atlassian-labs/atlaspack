@@ -2,6 +2,7 @@ import assert from 'assert';
 import BundleGraph, {bundleGraphEdgeTypes} from '../src/BundleGraph';
 import {ContentGraph} from '@atlaspack/graph';
 import {Hash, hashString} from '@atlaspack/rust';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 import {DEFAULT_ENV, DEFAULT_TARGETS} from './test-utils';
 import AssetGraph, {nodeFromAssetGroup} from '../src/AssetGraph';
 import {createAsset as _createAsset, AssetOptions} from '../src/assetUtils';
@@ -43,91 +44,121 @@ describe('BundleGraph', () => {
   });
 
   describe('getContentHash', () => {
-    it('hashes contained assets in entry order, then depth-first', () => {
-      let g = new ContentGraphBuilder();
-      let [a1, a2, a3, a4, a5, a6, a7] = [1, 2, 3, 4, 5, 6, 7].map((i) =>
-        g.asset(`a${i}`, i === 1 ? null : `h${i}`),
-      );
-      let [d1, d2, d3, d4, d5] = [1, 2, 3, 4, 5].map((i) =>
-        g.dependency(`d${i}`),
-      );
-      let bundle = g.bundle('b', ['a2', 'a1']);
-      g.edge(bundle, a1);
-      g.edge(bundle, a3);
-      g.edge(bundle, a2);
-      g.edge(a1, d1);
-      g.edge(d1, a4);
-      g.edge(a2, d2);
-      g.edge(a2, d5);
-      g.edge(d2, a4);
-      g.edge(a4, d3);
-      g.edge(d3, a5);
-      g.edge(a5, d4);
-      g.edge(d4, a6);
-      g.edge(d5, a7);
-      for (let node of [a1, a2, a3, a4, a6, a7, d1, d2, d3, d4]) {
-        g.edge(bundle, node, bundleGraphEdgeTypes.contains);
-      }
+    [false, true].forEach((bundleGraphHashFast) => {
+      describe(`bundleGraphHashFast ${String(bundleGraphHashFast)}`, () => {
+        beforeEach(() => {
+          setFeatureFlags({...DEFAULT_FEATURE_FLAGS, bundleGraphHashFast});
+        });
 
-      let bundleGraph = g.build();
-      let parts = ['p2:a2:h2', 'p4:a4:h4', 'p1:a1:', 'p3:a3:h3'];
-      let streamed = new Hash();
-      for (let part of parts) {
-        streamed.writeString(part);
-      }
-      let expected = streamed.finish();
+        afterEach(() => {
+          setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+        });
 
-      assert.equal(hashString(parts.join('')), expected);
-      assert.equal(bundleGraph.getContentHash(g.bundles[0]), expected);
-      assert.equal(stockContentHash(bundleGraph, g.bundles[0]), expected);
-    });
+        it('uses the fast walk only when the flag is on', () => {
+          let g = new ContentGraphBuilder();
+          let bundle = g.bundle('b', []);
+          let a1 = g.asset('a1', 'h1');
+          g.edge(bundle, a1);
+          g.edge(bundle, a1, bundleGraphEdgeTypes.contains);
+          let bundleGraph = g.build();
 
-    it('matches the traverseAssets definition on random graphs', () => {
-      let random = mulberry32(0x5eed);
-      for (let round = 0; round < 300; round++) {
-        let g = randomGraph(random, round % 3 === 0 ? 3 : 30);
-        let bundleGraph = g.build();
-        let check = () => {
-          for (let bundle of g.bundles) {
-            assert.equal(
-              bundleGraph.getContentHash(bundle),
-              stockContentHash(bundleGraph, bundle),
-              `round ${round}, bundle ${bundle.id}`,
-            );
+          assert.equal(
+            bundleGraph.getContentHash(g.bundles[0]),
+            hashString('p1:a1:h1'),
+          );
+          assert.equal(
+            bundleGraph._contentHashEpoch,
+            bundleGraphHashFast ? 1 : 0,
+          );
+        });
+
+        it('hashes contained assets in entry order, then depth-first', () => {
+          let g = new ContentGraphBuilder();
+          let [a1, a2, a3, a4, a5, a6, a7] = [1, 2, 3, 4, 5, 6, 7].map((i) =>
+            g.asset(`a${i}`, i === 1 ? null : `h${i}`),
+          );
+          let [d1, d2, d3, d4, d5] = [1, 2, 3, 4, 5].map((i) =>
+            g.dependency(`d${i}`),
+          );
+          let bundle = g.bundle('b', ['a2', 'a1']);
+          g.edge(bundle, a1);
+          g.edge(bundle, a3);
+          g.edge(bundle, a2);
+          g.edge(a1, d1);
+          g.edge(d1, a4);
+          g.edge(a2, d2);
+          g.edge(a2, d5);
+          g.edge(d2, a4);
+          g.edge(a4, d3);
+          g.edge(d3, a5);
+          g.edge(a5, d4);
+          g.edge(d4, a6);
+          g.edge(d5, a7);
+          for (let node of [a1, a2, a3, a4, a6, a7, d1, d2, d3, d4]) {
+            g.edge(bundle, node, bundleGraphEdgeTypes.contains);
           }
-        };
-        check();
 
-        // Grow the graph after the scratch arrays were sized, then hash again.
-        extendRandomGraph(random, g, 20);
-        bundleGraph._bundleContentHashes.clear();
-        check();
-      }
-    });
+          let bundleGraph = g.build();
+          let parts = ['p2:a2:h2', 'p4:a4:h4', 'p1:a1:', 'p3:a3:h3'];
+          let streamed = new Hash();
+          for (let part of parts) {
+            streamed.writeString(part);
+          }
+          let expected = streamed.finish();
 
-    it('returns the cached hash until it is invalidated', () => {
-      let g = new ContentGraphBuilder();
-      let bundle = g.bundle('b', []);
-      let a1 = g.asset('a1', 'h1');
-      g.edge(bundle, a1);
-      g.edge(bundle, a1, bundleGraphEdgeTypes.contains);
-      let bundleGraph = g.build();
+          assert.equal(hashString(parts.join('')), expected);
+          assert.equal(bundleGraph.getContentHash(g.bundles[0]), expected);
+          assert.equal(stockContentHash(bundleGraph, g.bundles[0]), expected);
+        });
 
-      let first = bundleGraph.getContentHash(g.bundles[0]);
-      g.asset('a2', 'h2');
-      g.edge(bundle, g.graph.getNodeIdByContentKey('a2'));
-      g.edge(
-        bundle,
-        g.graph.getNodeIdByContentKey('a2'),
-        bundleGraphEdgeTypes.contains,
-      );
-      assert.equal(bundleGraph.getContentHash(g.bundles[0]), first);
+        it('matches the traverseAssets definition on random graphs', () => {
+          let random = mulberry32(0x5eed);
+          for (let round = 0; round < 300; round++) {
+            let g = randomGraph(random, round % 3 === 0 ? 3 : 30);
+            let bundleGraph = g.build();
+            let check = () => {
+              for (let bundle of g.bundles) {
+                assert.equal(
+                  bundleGraph.getContentHash(bundle),
+                  stockContentHash(bundleGraph, bundle),
+                  `round ${round}, bundle ${bundle.id}`,
+                );
+              }
+            };
+            check();
 
-      bundleGraph._bundleContentHashes.delete('b');
-      assert.equal(
-        hashString('p1:a1:h1p2:a2:h2'),
-        bundleGraph.getContentHash(g.bundles[0]),
-      );
+            // Grow the graph after the scratch arrays were sized, then hash again.
+            extendRandomGraph(random, g, 20);
+            bundleGraph._bundleContentHashes.clear();
+            check();
+          }
+        });
+
+        it('returns the cached hash until it is invalidated', () => {
+          let g = new ContentGraphBuilder();
+          let bundle = g.bundle('b', []);
+          let a1 = g.asset('a1', 'h1');
+          g.edge(bundle, a1);
+          g.edge(bundle, a1, bundleGraphEdgeTypes.contains);
+          let bundleGraph = g.build();
+
+          let first = bundleGraph.getContentHash(g.bundles[0]);
+          g.asset('a2', 'h2');
+          g.edge(bundle, g.graph.getNodeIdByContentKey('a2'));
+          g.edge(
+            bundle,
+            g.graph.getNodeIdByContentKey('a2'),
+            bundleGraphEdgeTypes.contains,
+          );
+          assert.equal(bundleGraph.getContentHash(g.bundles[0]), first);
+
+          bundleGraph._bundleContentHashes.delete('b');
+          assert.equal(
+            hashString('p1:a1:h1p2:a2:h2'),
+            bundleGraph.getContentHash(g.bundles[0]),
+          );
+        });
+      });
     });
   });
 });
