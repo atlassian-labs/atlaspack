@@ -7,6 +7,7 @@ import type {ContentKey, NodeId} from '@atlaspack/graph';
 import type {Diagnostic} from '@atlaspack/diagnostic';
 import ThrowableDiagnostic from '@atlaspack/diagnostic';
 import {setEqual} from '@atlaspack/utils';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 import AssetGraph, {
   nodeFromAssetGroup,
   nodeFromDep,
@@ -460,7 +461,7 @@ function changeAsset(
 // process.env.ATLASPACK_DUMP_GRAPHVIZ = '';
 // process.env.ATLASPACK_DUMP_GRAPHVIZ = 'symbols';
 
-describe('SymbolPropagation', () => {
+const symbolPropagationTests = () => {
   it('basic tree', async () => {
     // prettier-ignore
     await testPropagation(
@@ -765,7 +766,37 @@ describe('SymbolPropagation', () => {
       ],
     );
   });
-});
+};
+
+const FLAG_STATES: Array<{symbolPropagationIncomingDepsOnce: boolean}> = [
+  false,
+  true,
+].map((symbolPropagationIncomingDepsOnce) => ({
+  symbolPropagationIncomingDepsOnce,
+}));
+
+// Runs `fn` in a describe block with the given feature flags set.
+function describeWithFlags(
+  title: string,
+  flags: (typeof FLAG_STATES)[number],
+  fn: () => void,
+) {
+  describe(`${title} (${JSON.stringify(flags)})`, () => {
+    beforeEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, ...flags});
+    });
+
+    afterEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+    });
+
+    fn();
+  });
+}
+
+for (let flags of FLAG_STATES) {
+  describeWithFlags('SymbolPropagation', flags, () => symbolPropagationTests());
+}
 
 type AssetSpec = [
   FilePath,
@@ -905,31 +936,33 @@ function dumpSymbolState(
   return JSON.stringify([nodes, errorList]);
 }
 
-describe('propagateSymbols output', () => {
-  // Digests of the full symbol state after propagating over random graphs. They
-  // pin the exact data and iteration order that packagers read.
-  it('is unchanged for random graphs', () => {
-    let digests = [];
-    for (let seed = 1; seed <= 40; seed++) {
-      let {assets, dependencies} = randomGraphSpec(seed);
-      let {graph, changedAssets} = createAssetGraph(assets, dependencies);
-      let errors = propagateSymbols({
-        options: DEFAULT_OPTIONS,
-        assetGraph: graph,
-        changedAssetsPropagation: new Set(changedAssets.keys()),
-        assetGroupsWithRemovedParents: new Set(),
-        previousErrors: undefined,
-      });
-      digests.push(
-        createHash('sha256')
-          .update(dumpSymbolState(graph, errors))
-          .digest('hex')
-          .slice(0, 12),
-      );
-    }
-    assert.deepEqual(digests, EXPECTED_RANDOM_GRAPH_DIGESTS);
+for (let flags of FLAG_STATES) {
+  describeWithFlags('propagateSymbols output', flags, () => {
+    // Digests of the full symbol state after propagating over random graphs. They
+    // pin the exact data and iteration order that packagers read.
+    it('is unchanged for random graphs', () => {
+      let digests = [];
+      for (let seed = 1; seed <= 40; seed++) {
+        let {assets, dependencies} = randomGraphSpec(seed);
+        let {graph, changedAssets} = createAssetGraph(assets, dependencies);
+        let errors = propagateSymbols({
+          options: DEFAULT_OPTIONS,
+          assetGraph: graph,
+          changedAssetsPropagation: new Set(changedAssets.keys()),
+          assetGroupsWithRemovedParents: new Set(),
+          previousErrors: undefined,
+        });
+        digests.push(
+          createHash('sha256')
+            .update(dumpSymbolState(graph, errors))
+            .digest('hex')
+            .slice(0, 12),
+        );
+      }
+      assert.deepEqual(digests, EXPECTED_RANDOM_GRAPH_DIGESTS);
+    });
   });
-});
+}
 
 // prettier-ignore
 const EXPECTED_RANDOM_GRAPH_DIGESTS: Array<string> = [
