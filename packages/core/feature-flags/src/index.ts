@@ -463,6 +463,14 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @since 2026-12-08
    */
   idealGraphSetWorkCuts: false,
+
+  /**
+   * Intern source map names and sources through a hash index instead of a linear scan.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  sourceMapNameIndex: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;

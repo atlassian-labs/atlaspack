@@ -22,6 +22,7 @@
     "build:lib": "gulp build --gulpfile ../../../gulpfile.js --cwd ."
   },
   "dependencies": {
+    "@atlaspack/feature-flags": "2.31.4",
     "@atlaspack/rust": "4.0.1"
   }
 }
