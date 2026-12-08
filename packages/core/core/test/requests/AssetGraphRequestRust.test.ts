@@ -1,4 +1,5 @@
 import assert from 'assert';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 import {getAssetGraph} from '../../src/requests/AssetGraphRequestRust';
 import {createEnvironment, getEnvironmentHash} from '../../src/Environment';
 import {fromEnvironmentId} from '../../src/EnvironmentManager';
@@ -29,86 +30,106 @@ describe('AssetGraphRequestRust -> getAssetGraph', function () {
     ]);
   });
 
-  describe('environments', () => {
-    it('gives nodes with equal environments one shared object', () => {
-      let envs = [rustEnv(), rustEnv({outputFormat: 'esmodule'})];
-      let {assetGraph} = getAssetGraph(
-        getEnvGraph([0, 1, 0, 1, 1, 0].map((i) => envs[i])),
-      );
-      let nodeEnvs = getNodeEnvs(assetGraph);
-
-      assert.equal(nodeEnvs.length, 12);
-      assert.equal(new Set(nodeEnvs).size, 2);
-      for (let [i, env] of nodeEnvs.entries()) {
-        let input = envs[[0, 1, 0, 1, 1, 0][i >> 1]];
-        assert.deepEqual(env, {...input, id: getEnvironmentHash(input)});
-      }
-    });
-
-    it('keeps environments that differ only in loc apart, with the same id', () => {
-      let a = rustEnv({loc: null});
-      let b = rustEnv({
-        loc: {
-          filePath: '/package.json',
-          start: {line: 2, column: 3},
-          end: {line: 2, column: 9},
-        },
+  for (let share of [false, true]) {
+    describe(`environments with v3ShareEnvironments ${String(share)}`, () => {
+      beforeEach(() => {
+        setFeatureFlags({...DEFAULT_FEATURE_FLAGS, v3ShareEnvironments: share});
       });
-      let {assetGraph} = getAssetGraph(getEnvGraph([a, b, a, b]));
-      let nodeEnvs = getNodeEnvs(assetGraph);
 
-      assert.equal(new Set(nodeEnvs).size, 2);
-      assert.deepEqual(nodeEnvs[0].loc, null);
-      assert.deepEqual(nodeEnvs[2].loc, b.loc);
-      assert.equal(nodeEnvs[0].id, getEnvironmentHash(a));
-      assert.equal(nodeEnvs[2].id, nodeEnvs[0].id);
-    });
-
-    it('shares objects exactly when the serialized environments are equal', () => {
-      let variants = [
-        rustEnv(),
-        rustEnv({outputFormat: 'esmodule'}),
-        rustEnv({shouldOptimize: true}),
-        rustEnv({context: 'node', engines: {node: '>= 24'}}),
-        rustEnv({sourceMap: null}),
-        rustEnv({customEnv: {A: '1'}}),
-      ];
-      // The id is memoised on a key without sourceMap and customEnv, so the
-      // last two take the id of whichever of 0, 4 and 5 comes first.
-      let idGroup = [0, 1, 2, 3, 0, 0];
-      let seed = 7;
-      let picks = Array.from({length: 200}, () => {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        return seed % variants.length;
+      afterEach(() => {
+        setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
       });
-      let {assetGraph} = getAssetGraph(
-        getEnvGraph(picks.map((i) => variants[i])),
-      );
-      let nodeEnvs = getNodeEnvs(assetGraph);
 
-      let groupId = new Map();
-      for (let pick of picks) {
-        if (!groupId.has(idGroup[pick])) {
-          groupId.set(idGroup[pick], getEnvironmentHash(variants[pick]));
-        }
-      }
-
-      assert.equal(nodeEnvs.length, picks.length * 2);
-      for (let i = 0; i < nodeEnvs.length; i++) {
-        let pick = picks[i >> 1];
-        assert.deepEqual(nodeEnvs[i], {
-          ...variants[pick],
-          id: groupId.get(idGroup[pick]),
-        });
-        for (let j = 0; j < i; j++) {
-          assert.equal(
-            nodeEnvs[i] === nodeEnvs[j],
-            picks[i >> 1] === picks[j >> 1],
+      it(
+        share
+          ? 'gives nodes with equal environments one shared object'
+          : 'gives every node its own environment object',
+        () => {
+          let envs = [rustEnv(), rustEnv({outputFormat: 'esmodule'})];
+          let {assetGraph} = getAssetGraph(
+            getEnvGraph([0, 1, 0, 1, 1, 0].map((i) => envs[i])),
           );
-        }
-      }
+          let nodeEnvs = getNodeEnvs(assetGraph);
+
+          assert.equal(nodeEnvs.length, 12);
+          assert.equal(new Set(nodeEnvs).size, share ? 2 : 12);
+          for (let [i, env] of nodeEnvs.entries()) {
+            let input = envs[[0, 1, 0, 1, 1, 0][i >> 1]];
+            assert.deepEqual(env, {...input, id: getEnvironmentHash(input)});
+          }
+        },
+      );
+
+      it('keeps environments that differ only in loc apart, with the same id', () => {
+        let a = rustEnv({loc: null});
+        let b = rustEnv({
+          loc: {
+            filePath: '/package.json',
+            start: {line: 2, column: 3},
+            end: {line: 2, column: 9},
+          },
+        });
+        let {assetGraph} = getAssetGraph(getEnvGraph([a, b, a, b]));
+        let nodeEnvs = getNodeEnvs(assetGraph);
+
+        assert.equal(new Set(nodeEnvs).size, share ? 2 : 8);
+        assert.deepEqual(nodeEnvs[0].loc, null);
+        assert.deepEqual(nodeEnvs[2].loc, b.loc);
+        assert.equal(nodeEnvs[0].id, getEnvironmentHash(a));
+        assert.equal(nodeEnvs[2].id, nodeEnvs[0].id);
+      });
+
+      it(
+        share
+          ? 'shares objects exactly when the serialized environments are equal'
+          : 'keeps the same environments and ids without sharing objects',
+        () => {
+          let variants = [
+            rustEnv(),
+            rustEnv({outputFormat: 'esmodule'}),
+            rustEnv({shouldOptimize: true}),
+            rustEnv({context: 'node', engines: {node: '>= 24'}}),
+            rustEnv({sourceMap: null}),
+            rustEnv({customEnv: {A: '1'}}),
+          ];
+          // The id is memoised on a key without sourceMap and customEnv, so the
+          // last two take the id of whichever of 0, 4 and 5 comes first.
+          let idGroup = [0, 1, 2, 3, 0, 0];
+          let seed = 7;
+          let picks = Array.from({length: 200}, () => {
+            seed = (seed * 1103515245 + 12345) % 2147483648;
+            return seed % variants.length;
+          });
+          let {assetGraph} = getAssetGraph(
+            getEnvGraph(picks.map((i) => variants[i])),
+          );
+          let nodeEnvs = getNodeEnvs(assetGraph);
+
+          let groupId = new Map();
+          for (let pick of picks) {
+            if (!groupId.has(idGroup[pick])) {
+              groupId.set(idGroup[pick], getEnvironmentHash(variants[pick]));
+            }
+          }
+
+          assert.equal(nodeEnvs.length, picks.length * 2);
+          for (let i = 0; i < nodeEnvs.length; i++) {
+            let pick = picks[i >> 1];
+            assert.deepEqual(nodeEnvs[i], {
+              ...variants[pick],
+              id: groupId.get(idGroup[pick]),
+            });
+            for (let j = 0; j < i; j++) {
+              assert.equal(
+                nodeEnvs[i] === nodeEnvs[j],
+                share && picks[i >> 1] === picks[j >> 1],
+              );
+            }
+          }
+        },
+      );
     });
-  });
+  }
 });
 
 function rustEnv(overrides: Record<string, unknown> = {}) {
