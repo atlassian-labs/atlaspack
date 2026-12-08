@@ -437,6 +437,16 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @author mattcompiles <mjones4@atlassian.com>
    */
   fixExportStarNamespaceOverwrite: process.env.ATLASPACK_BUILD_ENV === 'test',
+
+  /**
+   * Pop symbol propagation worklists through one live Set iterator instead of
+   * creating a new iterator per pop, which is quadratic on large graphs. The
+   * pop order is unchanged.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  symbolPropagationLiveSetPop: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;
