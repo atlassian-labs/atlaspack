@@ -15,6 +15,7 @@ import {setEqual} from '@atlaspack/utils';
 import logger from '@atlaspack/logger';
 import {md, convertSourceLocationToHighlight} from '@atlaspack/diagnostic';
 import {instrument} from '@atlaspack/logger';
+import {getFeatureFlag} from '@atlaspack/feature-flags';
 import {BundleBehavior, Priority, SpecifierType} from './types';
 import {fromProjectPathRelative, fromProjectPath} from './projectPath';
 
@@ -625,9 +626,10 @@ function propagateSymbolsDown(
     ...changedAssets,
     ...assetGroupsWithRemovedParents,
   ]);
-  let popUnreachedAsset = createSetPopper(unreachedAssets);
+  let liveSetPop = getFeatureFlag('symbolPropagationLiveSetPop');
+  let popUnreachedAsset = createPopper(unreachedAssets, liveSetPop);
   let queue = new Set([popUnreachedAsset()]);
-  let popQueue = createSetPopper(queue);
+  let popQueue = createPopper(queue, liveSetPop);
 
   while (queue.size > 0) {
     let queuedNodeId = popQueue();
@@ -767,7 +769,10 @@ function propagateSymbolsUp(
   }
 
   let queue = dirtyDeps ?? changedDepsUsedSymbolsUpDirtyDownAssets;
-  let popQueue = createSetPopper(queue);
+  let popQueue = createPopper(
+    queue,
+    getFeatureFlag('symbolPropagationLiveSetPop'),
+  );
   while (queue.size > 0) {
     let queuedNodeId = popQueue();
     let node = nullthrows(assetGraph.getNode(queuedNodeId));
@@ -869,6 +874,20 @@ function equalMap<K>(
     if (vB?.asset !== v?.asset || vB?.symbol !== v?.symbol) return false;
   }
   return true;
+}
+
+function setPop<T>(set: Set<T>): T {
+  let v = nullthrows(set.values().next().value);
+  set.delete(v);
+  return v;
+}
+
+/**
+ * Returns a function that pops the first entry of `set`: through a live
+ * iterator (`createSetPopper`) when `live` is set, otherwise with `setPop`.
+ */
+function createPopper<T>(set: Set<T>, live: boolean): () => T {
+  return live ? createSetPopper(set) : () => setPop(set);
 }
 
 /**

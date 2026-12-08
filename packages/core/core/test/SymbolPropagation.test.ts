@@ -18,6 +18,7 @@ import {toProjectPath as _toProjectPath, ProjectPath} from '../src/projectPath';
 import {createSetPopper, propagateSymbols} from '../src/SymbolPropagation';
 import dumpGraphToGraphViz from '../src/dumpGraphToGraphViz';
 import {DEFAULT_ENV, DEFAULT_OPTIONS, DEFAULT_TARGETS} from './test-utils';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 import type {
   Asset,
   AssetNode,
@@ -459,7 +460,7 @@ function changeAsset(
 // process.env.ATLASPACK_DUMP_GRAPHVIZ = '';
 // process.env.ATLASPACK_DUMP_GRAPHVIZ = 'symbols';
 
-describe('SymbolPropagation', () => {
+const symbolPropagationTests = (symbolPropagationLiveSetPop: boolean) => {
   it('basic tree', async () => {
     // prettier-ignore
     await testPropagation(
@@ -867,7 +868,64 @@ describe('SymbolPropagation', () => {
     );
     assert.equal(incrementalVisits, '0 8 11 8 0 11 0');
   });
-});
+
+  it('creates a Set iterator per worklist pop only without symbolPropagationLiveSetPop', () => {
+    let assets: Array<[FilePath, any, boolean]> = [['/index.js', [], true]];
+    let dependencies: Array<[FilePath, FilePath, any]> = [];
+    for (let i = 1; i < 30; i++) {
+      assets.push([`/m${i}.js`, [['x', {local: 'x'}]], false]);
+      dependencies.push([
+        i === 1 ? '/index.js' : `/m${i - 1}.js`,
+        `/m${i}.js`,
+        [['x', {local: 'x', isWeak: false}]],
+      ]);
+    }
+    let {graph, changedAssets} = createAssetGraph(assets, dependencies);
+
+    // Each setPop() call creates a new iterator through Set.prototype.values.
+    let values = Set.prototype.values;
+    let iterators = 0;
+    Set.prototype.values = function (this: Set<unknown>) {
+      iterators++;
+      return values.call(this);
+    } as any;
+    try {
+      handlePropagationErrors(
+        propagateSymbols({
+          options: DEFAULT_OPTIONS,
+          assetGraph: graph,
+          changedAssetsPropagation: new Set(changedAssets.keys()),
+          assetGroupsWithRemovedParents: new Set(),
+          previousErrors: undefined,
+        }),
+      );
+    } finally {
+      Set.prototype.values = values;
+    }
+
+    if (symbolPropagationLiveSetPop) {
+      assert(iterators < 10, `${iterators} iterators`);
+    } else {
+      assert(iterators >= 30, `${iterators} iterators`);
+    }
+  });
+};
+
+for (let symbolPropagationLiveSetPop of [false, true]) {
+  describe(`SymbolPropagation (symbolPropagationLiveSetPop: ${String(
+    symbolPropagationLiveSetPop,
+  )})`, () => {
+    beforeEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, symbolPropagationLiveSetPop});
+    });
+
+    afterEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+    });
+
+    symbolPropagationTests(symbolPropagationLiveSetPop);
+  });
+}
 
 describe('createSetPopper', () => {
   // The old way to pop the first entry of a Set.
