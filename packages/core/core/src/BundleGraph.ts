@@ -1630,6 +1630,14 @@ export default class BundleGraph {
   }
 
   getReferencedAssets(bundle: Bundle): Set<Asset> {
+    if (getFeatureFlag('referencedAssetsByBundle')) {
+      return this._getReferencedAssetsByBundle(bundle);
+    }
+
+    return this._getReferencedAssetsByScan(bundle);
+  }
+
+  _getReferencedAssetsByScan(bundle: Bundle): Set<Asset> {
     let referencedAssets = new Set<Asset>();
 
     // Build a map of all assets in this bundle with their dependencies
@@ -1740,6 +1748,115 @@ export default class BundleGraph {
       // If all assets from assetDependenciesMap are referenced, no need to check more sibling bundles
       if (allAssetsReferenced()) {
         break;
+      }
+    }
+
+    return referencedAssets;
+  }
+
+  _getReferencedAssetsByBundle(bundle: Bundle): Set<Asset> {
+    let referencedAssets = new Set<Asset>();
+
+    // Assets that need the expensive check, with the node ids of the
+    // dependencies that resolve to them
+    let assetDependenciesMap = new Map<Asset, Array<NodeId>>();
+
+    this.traverseAssets(bundle, (asset) => {
+      // Always do fast checks (no caching)
+      let fastCheckResult = this.isAssetReferencedFastCheck(bundle, asset);
+
+      if (fastCheckResult === true) {
+        referencedAssets.add(asset);
+        return;
+      }
+
+      // Fast checks failed (fastCheckResult === null), need expensive computation
+      let dependencyNodeIds = this._graph
+        .getNodeIdsConnectedTo(
+          nullthrows(this._graph.getNodeIdByContentKey(asset.id)),
+        )
+        .filter(
+          (id) => nullthrows(this._graph.getNode(id)).type === 'dependency',
+        );
+
+      if (dependencyNodeIds.length > 0) {
+        assetDependenciesMap.set(asset, dependencyNodeIds);
+      }
+    });
+
+    // If no assets need the expensive check, return early
+    if (assetDependenciesMap.size === 0) {
+      return referencedAssets;
+    }
+
+    // Collect the bundles that can reference an asset of this bundle: every
+    // bundle reachable from the sibling bundles, other than this bundle, with
+    // the same type and context.
+    let siblingBundles = new Set(
+      this.getBundleGroupsContainingBundle(bundle).flatMap((bundleGroup) =>
+        this.getBundlesInBundleGroup(bundleGroup, {includeInline: true}),
+      ),
+    );
+
+    let context = fromEnvironmentId(bundle.env).context;
+    let visitedBundles: Set<Bundle> = new Set();
+    let candidateBundleNodeIds: Set<NodeId> = new Set();
+
+    for (let referencer of siblingBundles) {
+      this.traverseBundles((descendant, _, actions) => {
+        if (descendant.id === bundle.id) {
+          return;
+        }
+
+        if (visitedBundles.has(descendant)) {
+          actions.skipChildren();
+          return;
+        }
+
+        visitedBundles.add(descendant);
+
+        if (
+          descendant.type !== bundle.type ||
+          fromEnvironmentId(descendant.env).context !== context
+        ) {
+          // Don't skip children - they might be the right type!
+          return;
+        }
+
+        candidateBundleNodeIds.add(
+          this._graph.getNodeIdByContentKey(descendant.id),
+        );
+      }, referencer);
+    }
+
+    if (candidateBundleNodeIds.size === 0) {
+      return referencedAssets;
+    }
+
+    // An asset is referenced if a candidate bundle contains one of its
+    // dependencies but not the asset itself. Start from the few bundles that
+    // contain each dependency rather than testing every candidate bundle.
+    for (let [asset, dependencyNodeIds] of assetDependenciesMap) {
+      let assetNodeId = this._graph.getNodeIdByContentKey(asset.id);
+      let isReferenced = dependencyNodeIds.some((dependencyNodeId) =>
+        this._graph
+          .getNodeIdsConnectedTo(
+            dependencyNodeId,
+            bundleGraphEdgeTypes.contains,
+          )
+          .some(
+            (bundleNodeId) =>
+              candidateBundleNodeIds.has(bundleNodeId) &&
+              !this._graph.hasEdge(
+                bundleNodeId,
+                assetNodeId,
+                bundleGraphEdgeTypes.contains,
+              ),
+          ),
+      );
+
+      if (isReferenced) {
+        referencedAssets.add(asset);
       }
     }
 
