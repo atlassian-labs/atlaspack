@@ -670,6 +670,16 @@ export function replaceStream(
   hashRefToNameHash: Map<string, string>,
   replacements?: HashRefReplacement[],
 ): Transform {
+  if (getFeatureFlag('writeZeroCopy')) {
+    return replaceStreamZeroCopy(hashRefToNameHash, replacements);
+  }
+  return replaceStreamLegacy(hashRefToNameHash, replacements);
+}
+
+function replaceStreamZeroCopy(
+  hashRefToNameHash: Map<string, string>,
+  replacements?: HashRefReplacement[],
+): Transform {
   let boundaryStr = Buffer.alloc(0);
   let replaced = Buffer.alloc(0);
   let outputLine = 0;
@@ -782,6 +792,94 @@ export function replaceStream(
         }
         this.push(replaceChunk(chunk));
       }
+      cb(null, boundaryStr);
+    },
+  });
+}
+
+function replaceStreamLegacy(
+  hashRefToNameHash: Map<string, string>,
+  replacements?: HashRefReplacement[],
+) {
+  let boundaryStr = Buffer.alloc(0);
+  let replaced = Buffer.alloc(0);
+  let outputLine = 0;
+  let outputColumn = 0;
+  return new Transform({
+    transform(
+      chunk: Buffer | string,
+      encoding: string,
+      cb: (
+        error?: Error | null | undefined,
+        data?: Buffer | string | null | undefined,
+      ) => void,
+    ) {
+      let str = Buffer.concat([boundaryStr, Buffer.from(chunk)]);
+      let lastMatchI = 0;
+      if (replaced.length < str.byteLength) {
+        replaced = Buffer.alloc(str.byteLength);
+      }
+      let replacedLength = 0;
+
+      while (lastMatchI < str.byteLength) {
+        let matchI = str.indexOf(HASH_REF_PREFIX, lastMatchI);
+        if (matchI === -1) {
+          replaced.set(
+            str.subarray(lastMatchI, str.byteLength),
+            replacedLength,
+          );
+          replacedLength += str.byteLength - lastMatchI;
+          break;
+        } else {
+          let match = str
+            .subarray(matchI, matchI + HASH_REF_PREFIX_LEN + HASH_REF_HASH_LEN)
+            .toString();
+          let replacement = Buffer.from(hashRefToNameHash.get(match) ?? match);
+          // Copy pre-match content FIRST so position calculation includes it
+          replaced.set(str.subarray(lastMatchI, matchI), replacedLength);
+          replacedLength += matchI - lastMatchI;
+          if (replacements) {
+            const pos = advanceLineColumn(
+              outputLine,
+              outputColumn,
+              replaced.subarray(0, replacedLength),
+            );
+            replacements.push({
+              line: pos.line,
+              column: pos.column,
+              originalLength: HASH_REF_PLACEHOLDER_LEN,
+              newLength: replacement.byteLength,
+            });
+          }
+          replaced.set(replacement, replacedLength);
+          replacedLength += replacement.byteLength;
+          lastMatchI = matchI + HASH_REF_PREFIX_LEN + HASH_REF_HASH_LEN;
+        }
+      }
+
+      const pushLen = replacedLength - BOUNDARY_LENGTH;
+      const pushed = advanceLineColumn(
+        outputLine,
+        outputColumn,
+        replaced.subarray(0, pushLen),
+      );
+      outputLine = pushed.line;
+      outputColumn = pushed.column;
+
+      boundaryStr = replaced.subarray(
+        replacedLength - BOUNDARY_LENGTH,
+        replacedLength,
+      );
+      let strUpToBoundary = replaced.subarray(0, pushLen);
+      cb(null, strUpToBoundary);
+    },
+
+    flush(
+      cb: (
+        error?: Error | null | undefined,
+        data?: Buffer | string | null | undefined,
+      ) => void,
+    ) {
       cb(null, boundaryStr);
     },
   });
