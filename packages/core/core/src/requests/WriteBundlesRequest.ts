@@ -161,8 +161,9 @@ async function run({
 
     await Promise.all(
       packageInputs.map(async ({bundle, id, cached}) => {
-        let request = createPackageRequest(id, {
+        let request = createPackageRequest({
           bundle,
+          bundleHash: id,
           bundleGraphReference: ref,
           optionsRef,
           useMainThread,
