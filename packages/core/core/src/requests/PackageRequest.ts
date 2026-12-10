@@ -18,6 +18,7 @@ import logger from '@atlaspack/logger';
 import ThrowableDiagnostic, {Diagnostic} from '@atlaspack/diagnostic';
 
 type PackageRequestInput = {
+  bundleHash: ContentKey;
   bundle: Bundle;
   bundleGraphReference: SharedReference;
   optionsRef: SharedReference;
@@ -38,19 +39,19 @@ export type PackageRequest = {
 };
 
 export function createPackageRequest(
-  id: ContentKey,
   input: PackageRequestInput,
 ): PackageRequest {
   return {
     type: requestTypes.package_request,
-    id,
+    id: input.bundleHash,
     run,
     input,
   };
 }
 
 async function run({input, api, farm, rustAtlaspack}: RunInput<BundleInfo>) {
-  let {bundleGraphReference, optionsRef, bundle, useMainThread} = input;
+  let {bundleGraphReference, optionsRef, bundle, bundleHash, useMainThread} =
+    input;
 
   let runPackage = farm.createHandle('runPackage', useMainThread);
 
@@ -86,6 +87,7 @@ async function run({input, api, farm, rustAtlaspack}: RunInput<BundleInfo>) {
   } else {
     packagingResult = (await runPackage({
       bundle,
+      bundleHash,
       bundleGraphReference,
       optionsRef,
       configCachePath: cachePath,

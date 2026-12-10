@@ -134,6 +134,7 @@ export async function runPackage(
   workerApi: WorkerApi,
   {
     bundle,
+    bundleHash,
     bundleGraphReference,
     configCachePath,
     optionsRef,
@@ -142,6 +143,7 @@ export async function runPackage(
     previousInvalidations,
   }: {
     bundle: Bundle;
+    bundleHash: string;
     bundleGraphReference: SharedReference;
     configCachePath: string;
     optionsRef: SharedReference;
@@ -156,6 +158,7 @@ export async function runPackage(
   let atlaspackConfig = await loadConfig(configCachePath, options);
 
   let runner = new PackagerRunner({
+    bundleHash,
     config: atlaspackConfig,
     options,
     // @ts-expect-error TS2322

@@ -64,6 +64,7 @@ import {tracer, PluginTracer} from '@atlaspack/profiler';
 import {fromEnvironmentId} from './EnvironmentManager';
 
 type Opts = {
+  bundleHash: string;
   config: AtlaspackConfig;
   options: AtlaspackOptions;
   report: ReportFn;
@@ -105,6 +106,7 @@ const BOUNDARY_LENGTH = HASH_REF_PREFIX.length + 32 - 1;
 const pluginConfigs = createBuildCache();
 
 export default class PackagerRunner {
+  private readonly bundleHash: string;
   config: AtlaspackConfig;
   options: AtlaspackOptions;
   pluginOptions: PluginOptions;
@@ -119,12 +121,14 @@ export default class PackagerRunner {
   previousInvalidations: Array<RequestInvalidation>;
 
   constructor({
+    bundleHash,
     config,
     options,
     report,
     previousDevDeps,
     previousInvalidations,
   }: Opts) {
+    this.bundleHash = bundleHash;
     this.config = config;
     this.options = options;
     this.report = report;
@@ -658,7 +662,7 @@ export default class PackagerRunner {
         devDepHashes +
         invalidationHash +
         bundle.target.publicUrl +
-        bundleGraph.getHash(bundle) +
+        this.bundleHash +
         JSON.stringify(configResults) +
         JSON.stringify(globalInfoResults) +
         this.options.mode +
