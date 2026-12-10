@@ -302,10 +302,6 @@ export default class AssetGraph extends ContentGraph<AssetGraphNode> {
     }
 
     let assetGroupNodeId = this.addNode(assetGroupNode);
-    this.replaceNodeIdsConnectedTo(this.getNodeIdByContentKey(dependency.id), [
-      assetGroupNodeId,
-    ]);
-
     this.replaceNodeIdsConnectedTo(depNodeId, [assetGroupNodeId]);
   }
 
