@@ -32,12 +32,13 @@ describe('DevDepRequest', () => {
     };
 
     const packageManager = new NodePackageManager(inputFS, projectRoot);
-    packageManager.resolve = async () => ({
-      resolved: pluginPath,
-      invalidateOnFileChange: fileChanges,
-      invalidateOnFileCreate: [],
-      type: 1,
-    });
+    packageManager.resolve = () =>
+      Promise.resolve({
+        resolved: pluginPath,
+        invalidateOnFileChange: fileChanges,
+        invalidateOnFileCreate: [],
+        type: 1,
+      });
     const invalidations = {
       invalidateOnFileChange: fileChanges,
       invalidateOnFileCreate: [],
