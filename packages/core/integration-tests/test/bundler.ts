@@ -2430,51 +2430,54 @@ describe('bundler', function () {
     await run(b);
   });
 
-  for (let shouldScopeHoist of [false, true]) {
-    it(`should preserve availability across lazy cycles (scope hoisting: ${shouldScopeHoist})`, async () => {
-      await fsFixture(overlayFS, __dirname)`
-        lazy-cycle-availability
-          entry.html:
-            <script type="module" src="./entry.js"></script>
-          entry.js:
-            window.openA = () => import('./a.js');
-            window.openB = () => import('./b.js');
-          a.js:
-            import {value} from './shared.js';
-            export const a = value;
-            export const openC = () => import('./c.js');
-          b.js:
-            export const openC = () => import('./c.js');
-          c.js:
-            export const openB = () => import('./b.js');
-            export const openD = () => import('./d.js');
-          d.js:
-            import {value} from './shared.js';
-            export const d = value;
-          shared.js:
-            export const value = sideEffectNoop('shared');
-          package.json:
-            {"@atlaspack/bundler-default": {"minBundleSize": 0, "minBundles": 1}}
-          yarn.lock:
-      `;
+  for (let idealGraphSetWorkCuts of [false, true]) {
+    for (let shouldScopeHoist of [false, true]) {
+      it(`should preserve availability across lazy cycles (scope hoisting: ${shouldScopeHoist}, idealGraphSetWorkCuts: ${idealGraphSetWorkCuts})`, async () => {
+        await fsFixture(overlayFS, __dirname)`
+          lazy-cycle-availability
+            entry.html:
+              <script type="module" src="./entry.js"></script>
+            entry.js:
+              window.openA = () => import('./a.js');
+              window.openB = () => import('./b.js');
+            a.js:
+              import {value} from './shared.js';
+              export const a = value;
+              export const openC = () => import('./c.js');
+            b.js:
+              export const openC = () => import('./c.js');
+            c.js:
+              export const openB = () => import('./b.js');
+              export const openD = () => import('./d.js');
+            d.js:
+              import {value} from './shared.js';
+              export const d = value;
+            shared.js:
+              export const value = sideEffectNoop('shared');
+            package.json:
+              {"@atlaspack/bundler-default": {"minBundleSize": 0, "minBundles": 1}}
+            yarn.lock:
+        `;
 
-      const graph = await bundle(
-        path.join(__dirname, 'lazy-cycle-availability/entry.html'),
-        {
-          inputFS: overlayFS,
-          mode: 'production',
-          defaultTargetOptions: {shouldScopeHoist},
-        },
-      );
+        const graph = await bundle(
+          path.join(__dirname, 'lazy-cycle-availability/entry.html'),
+          {
+            inputFS: overlayFS,
+            mode: 'production',
+            defaultTargetOptions: {shouldScopeHoist},
+            featureFlags: {idealGraphSetWorkCuts},
+          },
+        );
 
-      // Load through the cycle without first loading the other parent of C.
-      // Loading A first would supply shared.js and mask missing availability.
-      const context = await run(graph, {}, {require: false});
-      const b = await context.openB();
-      const c = await b.openC();
-      assert.strictEqual((await c.openD()).d, 'shared');
-      assert.strictEqual((await context.openA()).a, 'shared');
-    });
+        // Load through the cycle without first loading the other parent of C.
+        // Loading A first would supply shared.js and mask missing availability.
+        const context = await run(graph, {}, {require: false});
+        const b = await context.openB();
+        const c = await b.openC();
+        assert.strictEqual((await c.openD()).d, 'shared');
+        assert.strictEqual((await context.openA()).a, 'shared');
+      });
+    }
   }
 
   describe('shared bundle merging', () => {
@@ -3129,6 +3132,55 @@ describe('bundler', function () {
           {assets: ['a.js']},
           {assets: ['b.js', 'shared.js']},
           {assets: ['c.js']},
+        ]);
+      });
+
+      it('should make earlier parallel siblings available to async bundles of later ones', async () => {
+        await fsFixture(overlayFS, __dirname)`
+        ideal-graph-parallel-availability
+          index.html:
+            <script type="module" src="./first.js"></script>
+            <script type="module" src="./second.js"></script>
+          first.js:
+            import {shared} from './shared';
+            sideEffectNoop('first' + shared);
+          second.js:
+            export const openLazy = () => import('./lazy');
+          lazy.js:
+            import {shared} from './shared';
+            import {other} from './other';
+            export const lazy = shared + other;
+          other.js:
+            export const other = sideEffectNoop('other');
+          shared.js:
+            export const shared = sideEffectNoop('shared');
+          package.json:
+            {
+              "@atlaspack/bundler-default": {
+                "minBundleSize": 0
+              }
+            }
+          yarn.lock: {}
+      `;
+
+        let b = await bundle(
+          path.join(__dirname, 'ideal-graph-parallel-availability/index.html'),
+          {
+            mode: 'production',
+            defaultTargetOptions: {
+              shouldScopeHoist: true,
+              shouldOptimize: false,
+            },
+            inputFS: overlayFS,
+            featureFlags: {idealGraphSetWorkCuts},
+          },
+        );
+
+        assertBundles(b, [
+          {assets: ['index.html']},
+          {assets: ['first.js', 'shared.js']},
+          {assets: ['second.js', 'bundle-manifest.js', 'esm-js-loader.js']},
+          {assets: ['lazy.js', 'other.js']},
         ]);
       });
 
