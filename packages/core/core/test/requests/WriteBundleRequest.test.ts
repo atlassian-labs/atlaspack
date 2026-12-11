@@ -1,10 +1,11 @@
 import assert from 'assert';
-import {Readable} from 'stream';
+import {Readable, Transform, Writable} from 'stream';
 import SourceMap from '@atlaspack/source-map';
 import {
   applyReplacementsToSourceMap,
   applyReplacementsToVLQMappings,
   SourceMapHashRefRewriteStream,
+  replaceStream,
   type HashRefReplacement,
 } from '../../src/requests/WriteBundleRequest';
 
@@ -598,5 +599,83 @@ describe('SourceMapHashRefRewriteStream', () => {
     const outputJson = await applyStream(mapJson, []);
 
     assert.strictEqual(outputJson, mapJson);
+  });
+});
+
+describe('replaceStream', () => {
+  const ref = (i: number) => 'HASH_REF_' + i.toString(16).padStart(16, '0');
+  const map = new Map<string, string>();
+  for (let i = 0; i < 8; i++) {
+    map.set(ref(i), (i * 7919).toString(16).padStart(8, '0'));
+  }
+  const replaceAll = (text: string) =>
+    text.replace(/HASH_REF_\w{16}/g, (match) => map.get(match) ?? match);
+
+  // Feeds the stream into a sink that keeps each chunk by reference for
+  // `sinkDelayMs` before copying it, as a busy file stream does.
+  async function runWithDelayedSink(
+    transform: Transform,
+    chunks: Array<Buffer>,
+    sinkDelayMs: number,
+  ): Promise<Buffer> {
+    const copies: Array<Buffer> = [];
+    const sink = new Writable({
+      write(chunk: Buffer, encoding, cb) {
+        setTimeout(() => {
+          copies.push(Buffer.from(chunk));
+          cb();
+        }, sinkDelayMs);
+      },
+    });
+    const done = new Promise<void>((resolve, reject) => {
+      sink.on('finish', () => resolve());
+      sink.on('error', reject);
+      transform.on('error', reject);
+    });
+    transform.pipe(sink);
+    for (const chunk of chunks) {
+      transform.write(chunk);
+    }
+    transform.end();
+    await done;
+    return Buffer.concat(copies);
+  }
+
+  it('replaces hash references in a single chunk', async () => {
+    const text = `${'a'.repeat(300)}${ref(1)}${'b'.repeat(300)}${ref(99)}\n`;
+    const output = await runWithDelayedSink(
+      replaceStream(map),
+      [Buffer.from(text)],
+      0,
+    );
+    assert.strictEqual(output.toString(), replaceAll(text));
+  });
+
+  it('does not change a chunk after emitting it', async () => {
+    const parts = [
+      `${'a'.repeat(300)}${ref(1)}${'b'.repeat(300)}`,
+      `${'c'.repeat(300)}${ref(2)}${'d'.repeat(300)}`,
+      `${'e'.repeat(300)}${ref(3)}${'f'.repeat(300)}`,
+      `${'g'.repeat(100)}${ref(4)}${'h'.repeat(100)}`,
+    ];
+    const output = await runWithDelayedSink(
+      replaceStream(map),
+      parts.map((part) => Buffer.from(part)),
+      5,
+    );
+    assert.strictEqual(output.toString(), replaceAll(parts.join('')));
+  });
+
+  it('replaces references split across chunks', async () => {
+    const text = `${'x'.repeat(200)}${ref(1)}yy${ref(2)}${ref(50)}${'z'.repeat(200)}${ref(3)}${'w'.repeat(200)}\n`;
+    const input = Buffer.from(text);
+    for (let offset = 150; offset < input.length - 150; offset++) {
+      const output = await runWithDelayedSink(
+        replaceStream(map),
+        [input.subarray(0, offset), input.subarray(offset)],
+        0,
+      );
+      assert.strictEqual(output.toString(), replaceAll(text), `at ${offset}`);
+    }
   });
 });

@@ -633,7 +633,7 @@ function advanceLineColumn(
   return {line, column};
 }
 
-function replaceStream(
+export function replaceStream(
   hashRefToNameHash: Map<string, string>,
   replacements?: HashRefReplacement[],
 ) {
@@ -654,6 +654,10 @@ function replaceStream(
       let lastMatchI = 0;
       if (replaced.length < str.byteLength) {
         replaced = Buffer.alloc(str.byteLength);
+      } else {
+        // The previous chunk's output is a slice of `replaced` and may still be
+        // queued downstream, so write this chunk into a copy.
+        replaced = Buffer.from(replaced);
       }
       let replacedLength = 0;
 
