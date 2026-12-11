@@ -1,5 +1,15 @@
 # @atlaspack/transformer-postcss
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies [[`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39)]:
+  - @atlaspack/rust@4.0.2
+  - @atlaspack/types-internal@2.25.9
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/plugin@2.14.67
+
 ## 2.14.66
 
 ### Patch Changes

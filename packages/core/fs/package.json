@@ -1,6 +1,6 @@
 {
   "name": "@atlaspack/fs",
-  "version": "2.15.61",
+  "version": "2.15.62",
   "description": "Blazing fast, zero configuration web application bundler",
   "license": "(MIT OR Apache-2.0)",
   "publishConfig": {
@@ -50,14 +50,14 @@
     "build:lib": "gulp build --gulpfile ../../../gulpfile.js --cwd ."
   },
   "dependencies": {
-    "@atlaspack/build-cache": "2.13.18",
-    "@atlaspack/feature-flags": "2.31.4",
-    "@atlaspack/logger": "2.14.58",
-    "@atlaspack/rust": "4.0.1",
-    "@atlaspack/types-internal": "2.25.8",
+    "@atlaspack/build-cache": "2.13.19",
+    "@atlaspack/feature-flags": "2.31.5",
+    "@atlaspack/logger": "2.14.59",
+    "@atlaspack/rust": "4.0.2",
+    "@atlaspack/types-internal": "2.25.9",
     "@parcel/watcher": "^2.0.7",
-    "@atlaspack/workers": "2.14.66",
-    "@atlaspack/watcher-watchman-js": "2.14.66",
+    "@atlaspack/workers": "2.14.67",
+    "@atlaspack/watcher-watchman-js": "2.14.67",
     "graceful-fs": "^4.2.4",
     "ncp": "^2.0.0",
     "nullthrows": "^1.1.1",

@@ -1,5 +1,16 @@
 # @atlaspack/workers
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/build-cache@2.13.19
+  - @atlaspack/types-internal@2.25.9
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/logger@2.14.59
+  - @atlaspack/profiler@2.15.28
+
 ## 2.14.66
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @atlaspack/watcher-watchman-js
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/logger@2.14.59
+
 ## 2.14.66
 
 ### Patch Changes

@@ -1,5 +1,18 @@
 # @atlaspack/fs
 
+## 2.15.62
+
+### Patch Changes
+
+- Updated dependencies [[`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5), [`4037a5b`](https://github.com/atlassian-labs/atlaspack/commit/4037a5b97bba49e0659289fc39bbd829d553d8ac), [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505), [`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39)]:
+  - @atlaspack/feature-flags@2.31.5
+  - @atlaspack/rust@4.0.2
+  - @atlaspack/build-cache@2.13.19
+  - @atlaspack/types-internal@2.25.9
+  - @atlaspack/logger@2.14.59
+  - @atlaspack/workers@2.14.67
+  - @atlaspack/watcher-watchman-js@2.14.67
+
 ## 2.15.61
 
 ### Patch Changes

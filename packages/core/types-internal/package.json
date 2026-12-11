@@ -1,6 +1,6 @@
 {
   "name": "@atlaspack/types-internal",
-  "version": "2.25.8",
+  "version": "2.25.9",
   "license": "(MIT OR Apache-2.0)",
   "main": "./lib/index.js",
   "source": "./src/index.ts",
@@ -18,8 +18,8 @@
   },
   "dependencies": {
     "@atlaspack/diagnostic": "2.14.5",
-    "@atlaspack/feature-flags": "2.31.4",
-    "@atlaspack/source-map": "3.3.10",
+    "@atlaspack/feature-flags": "2.31.5",
+    "@atlaspack/source-map": "3.3.11",
     "utility-types": "^3.10.0"
   },
   "type": "commonjs"

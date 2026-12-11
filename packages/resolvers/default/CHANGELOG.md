@@ -1,5 +1,13 @@
 # @atlaspack/resolver-default
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/node-resolver-core@3.7.38
+  - @atlaspack/plugin@2.14.67
+
 ## 2.14.66
 
 ### Patch Changes

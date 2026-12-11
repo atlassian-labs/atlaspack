@@ -1,5 +1,15 @@
 # @atlaspack/validator-typescript
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/plugin@2.14.67
+  - @atlaspack/types@2.15.57
+  - @atlaspack/ts-utils@2.14.46
+
 ## 2.14.66
 
 ### Patch Changes

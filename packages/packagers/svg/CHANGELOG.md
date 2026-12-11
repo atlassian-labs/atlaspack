@@ -1,5 +1,14 @@
 # @atlaspack/packager-svg
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/plugin@2.14.67
+  - @atlaspack/types@2.15.57
+
 ## 2.14.66
 
 ### Patch Changes

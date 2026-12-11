@@ -1,5 +1,12 @@
 # @atlaspack/bundler-library
 
+## 2.12.69
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/plugin@2.14.67
+
 ## 2.12.68
 
 ### Patch Changes

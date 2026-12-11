@@ -1,5 +1,13 @@
 # @atlaspack/types
 
+## 2.15.57
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/types-internal@2.25.9
+  - @atlaspack/workers@2.14.67
+
 ## 2.15.56
 
 ### Patch Changes

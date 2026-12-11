@@ -1,6 +1,6 @@
 {
   "name": "@atlaspack/bundle-stats",
-  "version": "2.14.68",
+  "version": "2.14.69",
   "license": "(MIT OR Apache-2.0)",
   "publishConfig": {
     "access": "public",
@@ -24,15 +24,15 @@
     "node": ">= 16.0.0"
   },
   "dependencies": {
-    "@atlaspack/core": "2.39.3",
-    "@atlaspack/query": "2.14.68",
-    "@atlaspack/reporter-bundle-stats": "2.14.68",
-    "@atlaspack/utils": "3.4.8",
+    "@atlaspack/core": "2.39.4",
+    "@atlaspack/query": "2.14.69",
+    "@atlaspack/reporter-bundle-stats": "2.14.69",
+    "@atlaspack/utils": "3.4.9",
     "commander": "^8.3.0"
   },
   "devDependencies": {
     "@atlaspack/babel-register": "2.14.5",
-    "@atlaspack/types": "2.15.56",
+    "@atlaspack/types": "2.15.57",
     "rimraf": "^3.0.2"
   },
   "type": "commonjs"
