@@ -7,6 +7,7 @@ import type {
   GraphTraversalCallback,
 } from '@atlaspack/types-internal';
 import {BitSet} from './BitSet';
+import {getFeatureFlag} from '@atlaspack/feature-flags';
 
 import nullthrows from 'nullthrows';
 
@@ -79,6 +80,11 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
   adjacencyList: AdjacencyList<TEdgeType>;
   rootNodeId: NodeId | null | undefined;
   _visited: BitSet | null | undefined;
+  // With graphReuseVisitedSets: cleared visited sets that are not in use by a
+  // traversal. A traversal takes one on entry and gives it back on exit, so a
+  // traversal nested inside another traversal of the same graph reuses a set
+  // instead of allocating one. Created on first use.
+  _visitedPool: Array<BitSet> | undefined;
 
   constructor(opts?: GraphOpts<TNode, TEdgeType> | null) {
     let {nodes, rootNodeId, adjacencyList, ...adjacencyListOpts} = opts ?? {};
@@ -408,15 +414,18 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
     });
   }
 
-  dfsFast<TContext>(
-    visit: GraphTraversalCallback<NodeId, TContext>,
-    startNodeId?: NodeId | null,
-  ): TContext | null | undefined {
-    let traversalStartNode = nullthrows(
-      startNodeId ?? this.rootNodeId,
-      'A start node is required to traverse',
-    );
-    this._assertHasNodeId(traversalStartNode);
+  // Returns a cleared visited set with capacity >= nodes.length. The caller
+  // owns it until it passes it to _releaseVisited with the same `reuse` value.
+  // `reuse` is getFeatureFlag('graphReuseVisitedSets'), read once per traversal.
+  _takeVisited(reuse: boolean): BitSet {
+    if (reuse) {
+      let visited = this._visitedPool?.pop();
+      if (visited == null || visited.capacity < this.nodes.length) {
+        return new BitSet(this.nodes.length);
+      }
+      visited.clear();
+      return visited;
+    }
 
     let visited;
     if (!this._visited || this._visited.capacity < this.nodes.length) {
@@ -428,6 +437,29 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
     }
     // Take shared instance to avoid re-entrancy issues.
     this._visited = null;
+    return visited;
+  }
+
+  _releaseVisited(visited: BitSet, reuse: boolean) {
+    if (reuse) {
+      (this._visitedPool ??= []).push(visited);
+    } else {
+      this._visited = visited;
+    }
+  }
+
+  dfsFast<TContext>(
+    visit: GraphTraversalCallback<NodeId, TContext>,
+    startNodeId?: NodeId | null,
+  ): TContext | null | undefined {
+    let traversalStartNode = nullthrows(
+      startNodeId ?? this.rootNodeId,
+      'A start node is required to traverse',
+    );
+    this._assertHasNodeId(traversalStartNode);
+
+    let reuseVisited = getFeatureFlag('graphReuseVisitedSets');
+    let visited = this._takeVisited(reuseVisited);
 
     let stopped = false;
     let skipped = false;
@@ -458,7 +490,7 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
       }
 
       if (stopped) {
-        this._visited = visited;
+        this._releaseVisited(visited, reuseVisited);
         return context;
       }
 
@@ -470,7 +502,7 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
       });
     }
 
-    this._visited = visited;
+    this._releaseVisited(visited, reuseVisited);
     return null;
   }
 
@@ -485,15 +517,8 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
     );
     this._assertHasNodeId(traversalStartNode);
 
-    let visited;
-    if (!this._visited || this._visited.capacity < this.nodes.length) {
-      this._visited = new BitSet(this.nodes.length);
-      visited = this._visited;
-    } else {
-      visited = this._visited;
-      visited.clear();
-    }
-    this._visited = null;
+    let reuseVisited = getFeatureFlag('graphReuseVisitedSets');
+    let visited = this._takeVisited(reuseVisited);
 
     let stopped = false;
     let actions: TraversalActions = {
@@ -528,13 +553,13 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
         visit(nodeId, null, actions);
 
         if (stopped) {
-          this._visited = visited;
+          this._releaseVisited(visited, reuseVisited);
           return;
         }
       }
     }
 
-    this._visited = visited;
+    this._releaseVisited(visited, reuseVisited);
     return;
   }
 
@@ -554,16 +579,8 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
     );
     this._assertHasNodeId(traversalStartNode);
 
-    let visited;
-    if (!this._visited || this._visited.capacity < this.nodes.length) {
-      this._visited = new BitSet(this.nodes.length);
-      visited = this._visited;
-    } else {
-      visited = this._visited;
-      visited.clear();
-    }
-    // Take shared instance to avoid re-entrancy issues.
-    this._visited = null;
+    let reuseVisited = getFeatureFlag('graphReuseVisitedSets');
+    let visited = this._takeVisited(reuseVisited);
 
     let stopped = false;
     let skipped = false;
@@ -598,7 +615,7 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
         }
 
         if (stopped) {
-          this._visited = visited;
+          this._releaseVisited(visited, reuseVisited);
           return context;
         }
       } else {
@@ -620,7 +637,7 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
         }
 
         if (stopped) {
-          this._visited = visited;
+          this._releaseVisited(visited, reuseVisited);
           return context;
         }
 
@@ -645,7 +662,7 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
       }
     }
 
-    this._visited = visited;
+    this._releaseVisited(visited, reuseVisited);
   }
 
   bfs(

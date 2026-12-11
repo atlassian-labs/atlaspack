@@ -471,6 +471,16 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @since 2026-12-08
    */
   sourceMapNameIndex: false,
+
+  /**
+   * Graph traversals (dfs, dfsFast, postOrderDfsFast) keep a free list of
+   * visited sets, so a traversal nested inside another traversal of the same
+   * graph reuses a set instead of allocating a new one each time.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  graphReuseVisitedSets: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;
