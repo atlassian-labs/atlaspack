@@ -791,15 +791,28 @@ export function createIdealGraph(
   const availabilityOrder = bundleRootGraph.topoSort(ALL_EDGE_TYPES);
   let availabilityChanged = true;
   while (availabilityChanged) {
-    let previousAncestorAssets = ancestorAssets.map((set) =>
-      set == null ? null : set.clone(),
-    );
+    let previousAncestorAssets: Array<null | BitSet> | null = null;
+    if (setWorkCuts) {
+      // Within a pass, entry sets are reset to empty and every other set is either
+      // created or only shrinks, so these are the only ways a pass changes a set.
+      availabilityChanged = false;
+    } else {
+      previousAncestorAssets = ancestorAssets.map((set) =>
+        set == null ? null : set.clone(),
+      );
+    }
 
     // Entries always start with an empty availability set. Re-initialising them
     // each iteration keeps entries pinned while non-entry nodes carry (and keep
     // shrinking) their intersected availability from the previous pass.
     for (let entry of entries.keys()) {
       let entryId = nullthrows(assetToBundleRootNodeId.get(entry));
+      if (setWorkCuts) {
+        let previous = ancestorAssets[entryId];
+        if (previous == null || !previous.empty()) {
+          availabilityChanged = true;
+        }
+      }
       ancestorAssets[entryId] = new BitSet(assets.length);
     }
 
@@ -853,7 +866,9 @@ export function createIdealGraph(
         nodeId,
         ALL_EDGE_TYPES,
       );
-      let parallelAvailability = new BitSet(assets.length);
+      let parallelAvailability: BitSet | null = setWorkCuts
+        ? null
+        : new BitSet(assets.length);
 
       for (let childId of children) {
         let assetId = nullthrows(bundleRootGraph.getNode(childId));
@@ -874,30 +889,53 @@ export function createIdealGraph(
         // availability. this ensures no matter which bundleGroup loads a particular bundle,
         // it will only assume availability of assets it has under any circumstance
         const childAvailableAssets = ancestorAssets[childId];
-        let currentChildAvailable = isParallel
-          ? BitSet.union(parallelAvailability, available)
-          : available;
-        if (childAvailableAssets != null) {
-          childAvailableAssets.intersect(currentChildAvailable);
+        if (setWorkCuts) {
+          let currentChildAvailable = available;
+          if (isParallel) {
+            parallelAvailability ??= new BitSet(assets.length);
+            currentChildAvailable = BitSet.union(
+              parallelAvailability,
+              available,
+            );
+            parallelAvailability.union(reachableAssets[childId]);
+            parallelAvailability.add(assetId); //The next sibling should have older sibling available via parallel
+          }
+          if (childAvailableAssets != null) {
+            if (intersectInPlace(childAvailableAssets, currentChildAvailable)) {
+              availabilityChanged = true;
+            }
+          } else {
+            ancestorAssets[childId] = currentChildAvailable.clone();
+            availabilityChanged = true;
+          }
         } else {
-          ancestorAssets[childId] = currentChildAvailable.clone();
-        }
-        if (isParallel) {
-          parallelAvailability.union(reachableAssets[childId]);
-          parallelAvailability.add(assetId); //The next sibling should have older sibling available via parallel
+          let currentChildAvailable = isParallel
+            ? BitSet.union(nullthrows(parallelAvailability), available)
+            : available;
+          if (childAvailableAssets != null) {
+            childAvailableAssets.intersect(currentChildAvailable);
+          } else {
+            ancestorAssets[childId] = currentChildAvailable.clone();
+          }
+          if (isParallel) {
+            nullthrows(parallelAvailability).union(reachableAssets[childId]);
+            nullthrows(parallelAvailability).add(assetId); //The next sibling should have older sibling available via parallel
+          }
         }
       }
     }
 
-    // Propagate changes from back edges before consuming the availability sets.
-    availabilityChanged = false;
-    for (let i = 0; i < ancestorAssets.length; i++) {
-      let previous = previousAncestorAssets[i];
-      let current = ancestorAssets[i];
-      if (previous == null && current == null) continue;
-      if (previous == null || current == null || !previous.equals(current)) {
-        availabilityChanged = true;
-        break;
+    if (previousAncestorAssets != null) {
+      // Propagate changes from back edges before consuming the availability sets.
+      availabilityChanged = false;
+      for (let i = 0; i < ancestorAssets.length; i++) {
+        let previous = previousAncestorAssets[i];
+        let current = ancestorAssets[i];
+        if (previous == null && current == null) continue;
+        if (previous == null || current == null || !previous.equals(current)) {
+          availabilityChanged = true;
+          break;
+        }
       }
     }
   }
@@ -2249,4 +2287,19 @@ export function forEachSharedId(
   intersection.bits.set(idSet.bits);
   intersection.intersect(other);
   intersection.forEach(fn);
+}
+
+// Intersects `target` with `other` in place. Returns whether any bit was removed.
+function intersectInPlace(target: BitSet, other: BitSet): boolean {
+  let a = target.bits;
+  let b = other.bits;
+  let changed = false;
+  for (let i = 0; i < a.length; i++) {
+    let next = (a[i] & b[i]) >>> 0;
+    if (next !== a[i]) {
+      a[i] = next;
+      changed = true;
+    }
+  }
+  return changed;
 }
