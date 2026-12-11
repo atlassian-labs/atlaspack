@@ -1,5 +1,29 @@
 # @atlaspack/core
 
+## 2.39.4
+
+### Patch Changes
+
+- [#1184](https://github.com/atlassian-labs/atlaspack/pull/1184) [`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5) Thanks [@prageeth](https://github.com/prageeth)! - Compute bundle content hashes by walking the adjacency list directly instead of through `traverseAssets`, which allocated for every visited node. Hashes are unchanged. Behind the `bundleGraphHashFast` feature flag, off by default.
+
+- [#1180](https://github.com/atlassian-labs/atlaspack/pull/1180) [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505) Thanks [@prageeth](https://github.com/prageeth)! - Pop symbol propagation worklists through a live Set iterator instead of creating a new iterator per pop, which was quadratic on large graphs. The visit order is unchanged. The change is behind the `symbolPropagationLiveSetPop` feature flag, off by default.
+
+- Updated dependencies [[`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5), [`4037a5b`](https://github.com/atlassian-labs/atlaspack/commit/4037a5b97bba49e0659289fc39bbd829d553d8ac), [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505), [`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39)]:
+  - @atlaspack/feature-flags@2.31.5
+  - @atlaspack/rust@4.0.2
+  - @atlaspack/source-map@3.3.11
+  - @atlaspack/build-cache@2.13.19
+  - @atlaspack/cache@3.2.62
+  - @atlaspack/fs@2.15.62
+  - @atlaspack/graph@3.6.29
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/logger@2.14.59
+  - @atlaspack/package-manager@2.14.67
+  - @atlaspack/workers@2.14.67
+  - @atlaspack/plugin@2.14.67
+  - @atlaspack/profiler@2.15.28
+  - @atlaspack/types@2.15.57
+
 ## 2.39.3
 
 ### Patch Changes

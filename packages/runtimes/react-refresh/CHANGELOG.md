@@ -1,5 +1,13 @@
 # @atlaspack/runtime-react-refresh
 
+## 2.16.24
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/plugin@2.14.67
+
 ## 2.16.23
 
 ### Patch Changes

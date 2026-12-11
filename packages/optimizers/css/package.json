@@ -1,6 +1,6 @@
 {
   "name": "@atlaspack/optimizer-css",
-  "version": "2.15.27",
+  "version": "2.15.28",
   "license": "(MIT OR Apache-2.0)",
   "publishConfig": {
     "access": "public",
@@ -18,9 +18,9 @@
   },
   "dependencies": {
     "@atlaspack/diagnostic": "2.14.5",
-    "@atlaspack/plugin": "2.14.66",
-    "@atlaspack/source-map": "3.3.10",
-    "@atlaspack/utils": "3.4.8",
+    "@atlaspack/plugin": "2.14.67",
+    "@atlaspack/source-map": "3.3.11",
+    "@atlaspack/utils": "3.4.9",
     "browserslist": "^4.6.6",
     "lightningcss": "^1.28.2",
     "nullthrows": "^1.1.1"

@@ -1,5 +1,15 @@
 # @atlaspack/transformer-typescript-types
 
+## 2.15.28
+
+### Patch Changes
+
+- Updated dependencies [[`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39)]:
+  - @atlaspack/source-map@3.3.11
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/plugin@2.14.67
+  - @atlaspack/ts-utils@2.14.46
+
 ## 2.15.27
 
 ### Patch Changes

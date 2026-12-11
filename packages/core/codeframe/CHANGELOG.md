@@ -1,5 +1,12 @@
 # @atlaspack/codeframe
 
+## 2.13.49
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/types-internal@2.25.9
+
 ## 2.13.48
 
 ### Patch Changes

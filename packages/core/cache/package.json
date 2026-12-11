@@ -1,7 +1,7 @@
 {
   "name": "@atlaspack/cache",
   "description": "Interface for defining caches and file-system, IDB and LMDB implementations.",
-  "version": "3.2.61",
+  "version": "3.2.62",
   "license": "(MIT OR Apache-2.0)",
   "type": "commonjs",
   "publishConfig": {
@@ -23,12 +23,12 @@
     "build:lib": "gulp build --gulpfile ../../../gulpfile.js --cwd ."
   },
   "dependencies": {
-    "@atlaspack/build-cache": "2.13.18",
-    "@atlaspack/feature-flags": "2.31.4",
-    "@atlaspack/fs": "2.15.61",
-    "@atlaspack/logger": "2.14.58",
-    "@atlaspack/rust": "4.0.1",
-    "@atlaspack/utils": "3.4.8",
+    "@atlaspack/build-cache": "2.13.19",
+    "@atlaspack/feature-flags": "2.31.5",
+    "@atlaspack/fs": "2.15.62",
+    "@atlaspack/logger": "2.14.59",
+    "@atlaspack/rust": "4.0.2",
+    "@atlaspack/utils": "3.4.9",
     "ncp": "^2.0.0"
   },
   "devDependencies": {

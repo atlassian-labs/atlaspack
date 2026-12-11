@@ -1,5 +1,13 @@
 # @atlaspack/transformer-react-refresh-wrap
 
+## 2.15.43
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/plugin@2.14.67
+
 ## 2.15.42
 
 ### Patch Changes

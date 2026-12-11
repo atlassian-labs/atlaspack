@@ -1,5 +1,12 @@
 # @atlaspack/compressor-raw
 
+## 2.13.69
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/plugin@2.14.67
+
 ## 2.13.68
 
 ### Patch Changes

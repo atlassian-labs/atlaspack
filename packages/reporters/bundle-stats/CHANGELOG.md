@@ -1,5 +1,14 @@
 # @atlaspack/reporter-bundle-stats
 
+## 2.14.69
+
+### Patch Changes
+
+- Updated dependencies [[`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5), [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505)]:
+  - @atlaspack/core@2.39.4
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/plugin@2.14.67
+
 ## 2.14.68
 
 ### Patch Changes

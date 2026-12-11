@@ -1,5 +1,16 @@
 # @atlaspack/optimizer-image
 
+## 20.0.4
+
+### Patch Changes
+
+- Updated dependencies [[`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5), [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505), [`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39)]:
+  - @atlaspack/core@2.39.4
+  - @atlaspack/rust@4.0.2
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/workers@2.14.67
+  - @atlaspack/plugin@2.14.67
+
 ## 20.0.3
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @atlaspack/rust
 
+## 4.0.2
+
+### Patch Changes
+
+- [#1181](https://github.com/atlassian-labs/atlaspack/pull/1181) [`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39) Thanks [@prageeth](https://github.com/prageeth)! - Index source map names and sources with a hash map instead of scanning the vector on every insert, which was quadratic in the number of names per map. Output is unchanged. The index is behind the `sourceMapNameIndex` feature flag, which is off by default.
+
 ## 4.0.1
 
 ### Patch Changes

@@ -1,5 +1,18 @@
 # @atlaspack/package-manager
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/build-cache@2.13.19
+  - @atlaspack/fs@2.15.62
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/node-resolver-core@3.7.38
+  - @atlaspack/logger@2.14.59
+  - @atlaspack/workers@2.14.67
+  - @atlaspack/types@2.15.57
+
 ## 2.14.66
 
 ### Patch Changes

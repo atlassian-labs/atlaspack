@@ -1,6 +1,6 @@
 {
   "name": "@atlaspack/transformer-postcss",
-  "version": "2.14.66",
+  "version": "2.14.67",
   "license": "(MIT OR Apache-2.0)",
   "publishConfig": {
     "access": "public",
@@ -18,10 +18,10 @@
   },
   "dependencies": {
     "@atlaspack/diagnostic": "2.14.5",
-    "@atlaspack/plugin": "2.14.66",
-    "@atlaspack/rust": "4.0.1",
-    "@atlaspack/utils": "3.4.8",
-    "@atlaspack/types-internal": "2.25.8",
+    "@atlaspack/plugin": "2.14.67",
+    "@atlaspack/rust": "4.0.2",
+    "@atlaspack/utils": "3.4.9",
+    "@atlaspack/types-internal": "2.25.9",
     "clone": "^2.1.1",
     "nullthrows": "^1.1.1",
     "postcss-value-parser": "^4.2.0",

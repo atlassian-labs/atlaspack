@@ -1,5 +1,17 @@
 # @atlaspack/feature-flags
 
+## 2.31.5
+
+### Patch Changes
+
+- [#1184](https://github.com/atlassian-labs/atlaspack/pull/1184) [`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5) Thanks [@prageeth](https://github.com/prageeth)! - Compute bundle content hashes by walking the adjacency list directly instead of through `traverseAssets`, which allocated for every visited node. Hashes are unchanged. Behind the `bundleGraphHashFast` feature flag, off by default.
+
+- [#1185](https://github.com/atlassian-labs/atlaspack/pull/1185) [`4037a5b`](https://github.com/atlassian-labs/atlaspack/commit/4037a5b97bba49e0659289fc39bbd829d553d8ac) Thanks [@prageeth](https://github.com/prageeth)! - Record an inline constant module's parents once in `createIdealGraph` instead of on every bundle root that reaches it, behind the new `idealGraphSetWorkCuts` feature flag (off by default). The ideal graph is unchanged.
+
+- [#1180](https://github.com/atlassian-labs/atlaspack/pull/1180) [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505) Thanks [@prageeth](https://github.com/prageeth)! - Pop symbol propagation worklists through a live Set iterator instead of creating a new iterator per pop, which was quadratic on large graphs. The visit order is unchanged. The change is behind the `symbolPropagationLiveSetPop` feature flag, off by default.
+
+- [#1181](https://github.com/atlassian-labs/atlaspack/pull/1181) [`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39) Thanks [@prageeth](https://github.com/prageeth)! - Index source map names and sources with a hash map instead of scanning the vector on every insert, which was quadratic in the number of names per map. Output is unchanged. The index is behind the `sourceMapNameIndex` feature flag, which is off by default.
+
 ## 2.31.4
 
 ### Patch Changes
