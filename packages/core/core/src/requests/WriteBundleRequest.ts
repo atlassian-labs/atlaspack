@@ -747,7 +747,9 @@ function replaceStreamZeroCopy(
       replacedLength - BOUNDARY_LENGTH,
       replacedLength,
     );
-    return replaced.subarray(0, pushLen);
+    // `replaced` is reused for the next chunk, and the returned bytes may still
+    // be queued downstream by then, so return a copy.
+    return Buffer.from(replaced.subarray(0, pushLen));
   }
 
   return new Transform({
