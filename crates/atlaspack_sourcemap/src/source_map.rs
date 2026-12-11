@@ -101,15 +101,20 @@ impl StrIndex {
   }
 }
 
+#[derive(Clone, Debug, Default)]
+struct StrIndexes {
+  names: StrIndex,
+  sources: StrIndex,
+}
+
 #[derive(Clone, Debug)]
 pub struct SourceMap {
   pub project_root: String,
   inner: SourceMapInner,
-  name_index: StrIndex,
-  source_index: StrIndex,
-  /// Intern names and sources through `name_index`/`source_index` instead of a linear scan.
-  /// Off by default; JS turns it on with the `sourceMapNameIndex` feature flag.
-  use_name_index: bool,
+  /// When set, names and sources are interned through these indexes instead of a linear
+  /// scan. Boxed so a map without them carries one pointer. Off by default; JS turns it on
+  /// with the `sourceMapNameIndex` feature flag.
+  indexes: Option<Box<StrIndexes>>,
 }
 
 impl SourceMap {
@@ -117,9 +122,7 @@ impl SourceMap {
     Self {
       project_root: project_root.to_string_lossy().to_string(),
       inner: SourceMapInner::default(),
-      name_index: StrIndex::default(),
-      source_index: StrIndex::default(),
-      use_name_index: false,
+      indexes: None,
     }
   }
 
@@ -127,10 +130,10 @@ impl SourceMap {
   /// positions; the index only avoids the linear scan.
   pub fn set_name_index(&mut self, enabled: bool) {
     if !enabled {
-      self.name_index.clear();
-      self.source_index.clear();
+      self.indexes = None;
+    } else if self.indexes.is_none() {
+      self.indexes = Some(Box::default());
     }
-    self.use_name_index = enabled;
   }
 
   fn ensure_lines(&mut self, generated_line: usize) {
@@ -302,7 +305,7 @@ impl SourceMap {
 
   pub fn add_source(&mut self, source: &str) -> u32 {
     let relative_source = make_relative_path(self.project_root.as_str(), source);
-    if !self.use_name_index {
+    let Some(indexes) = self.indexes.as_deref_mut() else {
       return match self
         .inner
         .sources
@@ -315,17 +318,15 @@ impl SourceMap {
           (self.inner.sources.len() - 1) as u32
         }
       };
-    }
-    self.source_index.sync(&self.inner.sources);
-    match self
-      .source_index
-      .find(&self.inner.sources, &relative_source)
-    {
+    };
+    let index = &mut indexes.sources;
+    index.sync(&self.inner.sources);
+    match index.find(&self.inner.sources, &relative_source) {
       Some(i) => i,
       None => {
         let i = self.inner.sources.len() as u32;
-        self.source_index.insert_new(&relative_source, i);
-        self.source_index.indexed += 1;
+        index.insert_new(&relative_source, i);
+        index.indexed += 1;
         self.inner.sources.push(relative_source);
         i
       }
@@ -343,10 +344,12 @@ impl SourceMap {
 
   pub fn get_source_index(&self, source: &str) -> Result<Option<u32>, SourceMapError> {
     let normalized_source = make_relative_path(self.project_root.as_str(), source);
-    if self.use_name_index && self.source_index.is_complete(&self.inner.sources) {
+    if let Some(indexes) = &self.indexes
+      && indexes.sources.is_complete(&self.inner.sources)
+    {
       return Ok(
-        self
-          .source_index
+        indexes
+          .sources
           .find(&self.inner.sources, &normalized_source),
       );
     }
@@ -374,7 +377,7 @@ impl SourceMap {
   }
 
   pub fn add_name(&mut self, name: &str) -> u32 {
-    if !self.use_name_index {
+    let Some(indexes) = self.indexes.as_deref_mut() else {
       return match self.inner.names.iter().position(|s| name.eq(s)) {
         Some(i) => i as u32,
         None => {
@@ -382,14 +385,15 @@ impl SourceMap {
           (self.inner.names.len() - 1) as u32
         }
       };
-    }
-    self.name_index.sync(&self.inner.names);
-    match self.name_index.find(&self.inner.names, name) {
+    };
+    let index = &mut indexes.names;
+    index.sync(&self.inner.names);
+    match index.find(&self.inner.names, name) {
       Some(i) => i,
       None => {
         let i = self.inner.names.len() as u32;
-        self.name_index.insert_new(name, i);
-        self.name_index.indexed += 1;
+        index.insert_new(name, i);
+        index.indexed += 1;
         self.inner.names.push(String::from(name));
         i
       }
@@ -402,8 +406,10 @@ impl SourceMap {
   }
 
   pub fn get_name_index(&self, name: &str) -> Option<u32> {
-    if self.use_name_index && self.name_index.is_complete(&self.inner.names) {
-      return self.name_index.find(&self.inner.names, name);
+    if let Some(indexes) = &self.indexes
+      && indexes.names.is_complete(&self.inner.names)
+    {
+      return indexes.names.find(&self.inner.names, name);
     }
     self
       .inner
@@ -496,9 +502,7 @@ impl SourceMap {
     Ok(SourceMap {
       project_root: project_root.to_string_lossy().to_string(),
       inner,
-      name_index: StrIndex::default(),
-      source_index: StrIndex::default(),
-      use_name_index: false,
+      indexes: None,
     })
   }
 
@@ -510,8 +514,8 @@ impl SourceMap {
     self.inner.sources.reserve(sourcemap.inner.sources.len());
     let mut source_indexes = Vec::with_capacity(sourcemap.inner.sources.len());
     let sources = std::mem::take(&mut sourcemap.inner.sources);
-    if sourcemap.use_name_index {
-      sourcemap.source_index.clear();
+    if let Some(indexes) = sourcemap.indexes.as_deref_mut() {
+      indexes.sources.clear();
     }
     for s in sources.iter() {
       source_indexes.push(self.add_source(s));
@@ -520,8 +524,8 @@ impl SourceMap {
     self.inner.names.reserve(sourcemap.inner.names.len());
     let mut names_indexes = Vec::with_capacity(sourcemap.inner.names.len());
     let names = std::mem::take(&mut sourcemap.inner.names);
-    if sourcemap.use_name_index {
-      sourcemap.name_index.clear();
+    if let Some(indexes) = sourcemap.indexes.as_deref_mut() {
+      indexes.names.clear();
     }
     for n in names.iter() {
       names_indexes.push(self.add_name(n));
@@ -1066,22 +1070,21 @@ mod tests {
     let mut sm = SourceMap::new(&root);
     sm.add_name("a");
     sm.add_source("/root/a.js");
-    assert_eq!(sm.name_index.indexed, 0);
-    assert_eq!(sm.source_index.indexed, 0);
+    assert!(sm.indexes.is_none());
 
     sm.set_name_index(true);
     assert_eq!(sm.add_name("b"), 1);
     assert_eq!(sm.add_source("/root/b.js"), 1);
-    assert_eq!(sm.name_index.indexed, 2);
-    assert_eq!(sm.source_index.indexed, 2);
+    let indexes = sm.indexes.as_deref().unwrap();
+    assert_eq!(indexes.names.indexed, 2);
+    assert_eq!(indexes.sources.indexed, 2);
 
     sm.set_name_index(false);
-    assert_eq!(sm.name_index.indexed, 0);
-    assert_eq!(sm.source_index.indexed, 0);
+    assert!(sm.indexes.is_none());
     assert_eq!(sm.add_name("a"), 0);
     assert_eq!(sm.add_name("c"), 2);
     assert_eq!(sm.get_name_index("c"), Some(2));
-    assert_eq!(sm.name_index.indexed, 0);
+    assert!(sm.indexes.is_none());
   }
 
   // A mapping with its source and name resolved to strings, so it can be compared across maps
