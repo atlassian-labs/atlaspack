@@ -6,6 +6,9 @@
   },
   "references": [
     {
+      "path": "../feature-flags/tsconfig.json"
+    },
+    {
       "path": "../rust/tsconfig.json"
     }
   ]
