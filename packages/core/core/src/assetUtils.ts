@@ -215,7 +215,7 @@ export function getInvalidationId(invalidation: RequestInvalidation): string {
   }
 }
 
-const hashCache = createBuildCache();
+const hashCache = createBuildCache<ProjectPath, string | Promise<string>>();
 
 export async function getInvalidationHash(
   invalidations: Array<RequestInvalidation>,
@@ -225,12 +225,15 @@ export async function getInvalidationHash(
     return '';
   }
 
-  let sortedInvalidations = invalidations
-    .slice()
-    .sort((a, b) => (getInvalidationId(a) < getInvalidationId(b) ? -1 : 1));
+  const sortedInvalidations = invalidations
+    .map((invalidation) => ({
+      id: getInvalidationId(invalidation),
+      invalidation,
+    }))
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
 
   let hashes = '';
-  for (let invalidation of sortedInvalidations) {
+  for (const {invalidation} of sortedInvalidations) {
     switch (invalidation.type) {
       case 'file': {
         // Only recompute the hash of this file if we haven't seen it already during this build.
@@ -242,7 +245,15 @@ export async function getInvalidationHash(
           );
           hashCache.set(invalidation.filePath, fileHash);
         }
-        hashes += await fileHash;
+        if (typeof fileHash !== 'string') {
+          const pendingHash = fileHash;
+          fileHash = await pendingHash;
+          // A pending read can outlive the build that started it.
+          if (hashCache.get(invalidation.filePath) === pendingHash) {
+            hashCache.set(invalidation.filePath, fileHash);
+          }
+        }
+        hashes += fileHash;
         break;
       }
       case 'env':
