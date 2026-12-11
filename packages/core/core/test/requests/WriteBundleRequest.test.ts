@@ -1,5 +1,5 @@
 import assert from 'assert';
-import {Readable, Transform} from 'stream';
+import {Readable, Transform, Writable} from 'stream';
 import SourceMap from '@atlaspack/source-map';
 import {
   applyReplacementsToSourceMap,
@@ -836,6 +836,71 @@ for (const writeZeroCopy of [false, true]) {
         );
       }
     });
+
+    // Feeds the stream into a sink that keeps each chunk by reference for
+    // `sinkDelayMs` before copying it, as a busy file stream does.
+    async function runWithDelayedSink(
+      transform: Transform,
+      chunks: Array<Buffer>,
+      sinkDelayMs: number,
+      writeGapMs: number,
+    ): Promise<Buffer> {
+      const copies: Array<Buffer> = [];
+      const sink = new Writable({
+        write(chunk: Buffer, encoding, cb) {
+          setTimeout(() => {
+            copies.push(Buffer.from(chunk));
+            cb();
+          }, sinkDelayMs);
+        },
+      });
+      const done = new Promise<void>((resolve, reject) => {
+        sink.on('finish', () => resolve());
+        sink.on('error', reject);
+        transform.on('error', reject);
+      });
+      transform.pipe(sink);
+      for (const chunk of chunks) {
+        transform.write(chunk);
+        if (writeGapMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, writeGapMs));
+        }
+      }
+      transform.end();
+      await done;
+      return Buffer.concat(copies);
+    }
+
+    const twoChunkInput = () => [
+      Buffer.from(`${'a'.repeat(300)}${ref(1)}${'b'.repeat(300)}`),
+      Buffer.from(`${'c'.repeat(100)}${ref(2)}${'d'.repeat(100)}`),
+    ];
+    const twoChunkOutput = Buffer.from(
+      `${'a'.repeat(300)}${map.get(ref(1))}${'b'.repeat(300)}` +
+        `${'c'.repeat(100)}${map.get(ref(2))}${'d'.repeat(100)}`,
+    );
+
+    it('keeps the bytes of two spaced chunks when the sink is slower than the stream', async () => {
+      const output = await runWithDelayedSink(
+        replaceStream(map),
+        twoChunkInput(),
+        5,
+        20,
+      );
+      assert.deepStrictEqual(output, twoChunkOutput);
+    });
+
+    if (writeZeroCopy) {
+      it('does not change a chunk after emitting it', async () => {
+        const output = await runWithDelayedSink(
+          replaceStream(map),
+          twoChunkInput(),
+          5,
+          0,
+        );
+        assert.deepStrictEqual(output, twoChunkOutput);
+      });
+    }
 
     it('matches the reference for an output that is longer than its input', async () => {
       const longMap = new Map([[ref(1), 'a-replacement-longer-than-the-ref']]);
