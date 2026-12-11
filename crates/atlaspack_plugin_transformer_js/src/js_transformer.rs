@@ -878,6 +878,61 @@ mod tests {
   }
 
   #[tokio::test(flavor = "multi_thread")]
+  async fn removes_unused_components_with_display_name() -> anyhow::Result<()> {
+    use atlaspack_test_fixtures::test_fixture;
+
+    let project_root = PathBuf::from("/");
+    let file_system = test_fixture! {
+      project_root.clone(),
+      "package.json" => r#"{
+        "@atlaspack/transformer-js": {
+          "addReactDisplayName": true
+        }
+      }"#
+    };
+
+    let target_asset = create_asset_at_project_root(
+      &project_root,
+      "index.jsx",
+      r#"
+        import React from 'react';
+        import { UnusedChild } from './unused-child';
+        import { UsedChild } from './used-child';
+
+        const Unused = () => <UnusedChild />;
+        export const Used = () => <UsedChild />;
+      "#,
+    );
+
+    let result = run_test(TestOptions {
+      asset: target_asset,
+      file_system: Some(file_system),
+      project_root: Some(project_root),
+      env: BTreeMap::from([(
+        "NATIVE_UNUSED_BINDINGS_REMOVAL".to_string(),
+        "true".to_string(),
+      )]),
+      ..Default::default()
+    })
+    .await?;
+
+    assert_eq!(
+      get_dependencies(&result),
+      vec![
+        "react",
+        "./used-child",
+        "@atlaspack/transformer-js/src/esmodule-helpers.js"
+      ]
+    );
+
+    let code = result.asset.code.as_str()?;
+    assert!(code.contains(r#"Used.displayName = "Used";"#), "{code}");
+    assert!(!code.contains("Unused"), "{code}");
+
+    Ok(())
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
   async fn transforms_react_with_automatic_runtime_glob() -> anyhow::Result<()> {
     use atlaspack_test_fixtures::test_fixture;
 
