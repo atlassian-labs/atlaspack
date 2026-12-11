@@ -9,7 +9,8 @@ import type {BundleGraph, NamedBundle, PluginTracer} from '@atlaspack/types';
 let assetPublicIdsWithSideEffects: Set<string> | null = null;
 // Without a cache key, the bundle config result (a Set with an id for every
 // side-effecting asset) is serialized for every bundle to compute its cache key.
-let assetPublicIdsWithSideEffectsKey = '';
+// Hashed from the Set the first time a bundle needs it.
+let assetPublicIdsWithSideEffectsKey: string | null = null;
 
 type BundleConfig = {
   assetPublicIdsWithSideEffects: Set<string>;
@@ -84,8 +85,11 @@ module.exports = new Optimizer<never, BundleConfig>({
       }
 
       assetPublicIdsWithSideEffects = publicIds;
+    }
+
+    if (assetPublicIdsWithSideEffectsKey === null) {
       assetPublicIdsWithSideEffectsKey = hashString(
-        Array.from(publicIds).join('\n'),
+        Array.from(assetPublicIdsWithSideEffects).join('\n'),
       );
     }
 
