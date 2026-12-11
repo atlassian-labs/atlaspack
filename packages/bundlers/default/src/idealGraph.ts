@@ -963,7 +963,9 @@ export function createIdealGraph(
   // This creates a maximally code split bundle graph with no duplication.
   let reachable = new BitSet(assets.length);
   let reachableNonEntries = new BitSet(assets.length);
-  let reuseIntersectionScratch = setWorkCuts ? null : new BitSet(assets.length);
+  let reuseIntersectionScratch: BitSet | null = setWorkCuts
+    ? null
+    : new BitSet(assets.length);
   for (let i = 0; i < assets.length; i++) {
     let asset: Asset = assets[i];
     let manualSharedObject:
@@ -1110,28 +1112,36 @@ export function createIdealGraph(
               nullthrows(assetToBundleRootNodeId.get(candidateSourceBundleRoot))
             ];
 
-          for (let otherCandidateId of nonEntryIds) {
-            if (!candidateReachable.has(otherCandidateId)) continue;
-            // In the case of a circular dependency, you may end up with two
-            // reusable bundles that each delete the other, leaving no reusable
-            // bundles actually reachable. This check is to avoid assigning the
-            // asset to a reusable bundle that has already been marked unreachable.
-            if (!reachable.has(otherCandidateId)) continue;
-
-            let otherReuseCandidate = assets[otherCandidateId];
-            if (candidateSourceBundleRoot === otherReuseCandidate) continue;
-            let reusableBundleId = nullthrows(
-              bundles.get(otherReuseCandidate.id),
-            );
-            reachable.delete(candidateId);
-            bundleGraph.addEdge(
-              nullthrows(bundles.get(candidateSourceBundleRoot.id)),
-              reusableBundleId,
-            );
-            let reusableBundle = bundleGraph.getNode(reusableBundleId);
-            invariant(reusableBundle !== 'root' && reusableBundle != null);
-            reusableBundle.sourceBundles.add(candidateSourceBundleId);
+          if (!shouldScanReuseCandidates(nonEntryIds, reachableNonEntries)) {
+            reuseIntersectionScratch ??= new BitSet(assets.length);
           }
+          forEachSharedId(
+            nonEntryIds,
+            reachableNonEntries,
+            candidateReachable,
+            reuseIntersectionScratch,
+            (otherCandidateId) => {
+              // In the case of a circular dependency, you may end up with two
+              // reusable bundles that each delete the other, leaving no reusable
+              // bundles actually reachable. This check is to avoid assigning the
+              // asset to a reusable bundle that has already been marked unreachable.
+              if (!reachable.has(otherCandidateId)) return;
+
+              let otherReuseCandidate = assets[otherCandidateId];
+              if (candidateSourceBundleRoot === otherReuseCandidate) return;
+              let reusableBundleId = nullthrows(
+                bundles.get(otherReuseCandidate.id),
+              );
+              reachable.delete(candidateId);
+              bundleGraph.addEdge(
+                nullthrows(bundles.get(candidateSourceBundleRoot.id)),
+                reusableBundleId,
+              );
+              let reusableBundle = bundleGraph.getNode(reusableBundleId);
+              invariant(reusableBundle !== 'root' && reusableBundle != null);
+              reusableBundle.sourceBundles.add(candidateSourceBundleId);
+            },
+          );
         }
       }
     } else if (config.disableSharedBundles === false) {
@@ -2204,4 +2214,39 @@ function createBundle(opts: {
     type: opts.type ?? asset.type,
     uniqueKey: opts.uniqueKey,
   };
+}
+
+// Testing each id against a set costs one lookup per id. Intersecting two sets
+// costs a pass over every word. The lookups are cheaper while there are fewer
+// ids than words.
+export function shouldScanReuseCandidates(
+  ids: Array<number>,
+  idSet: BitSet,
+): boolean {
+  return ids.length <= idSet.bits.length;
+}
+
+// Calls `fn`, in ascending order, with each id that is in both `idSet` and
+// `other`. `ids` holds the ids of `idSet` in ascending order. `scratch` is
+// needed when shouldScanReuseCandidates is false, and is overwritten.
+export function forEachSharedId(
+  ids: Array<number>,
+  idSet: BitSet,
+  other: BitSet,
+  scratch: BitSet | null,
+  fn: (id: number) => void,
+) {
+  if (shouldScanReuseCandidates(ids, idSet)) {
+    for (let id of ids) {
+      if (other.has(id)) {
+        fn(id);
+      }
+    }
+    return;
+  }
+
+  let intersection = nullthrows(scratch);
+  intersection.bits.set(idSet.bits);
+  intersection.intersect(other);
+  intersection.forEach(fn);
 }
