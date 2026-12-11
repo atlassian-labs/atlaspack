@@ -15,9 +15,10 @@ import AssetGraph, {
 import {createDependency as _createDependency} from '../src/Dependency';
 import {createAsset as _createAsset} from '../src/assetUtils';
 import {toProjectPath as _toProjectPath, ProjectPath} from '../src/projectPath';
-import {propagateSymbols} from '../src/SymbolPropagation';
+import {createSetPopper, propagateSymbols} from '../src/SymbolPropagation';
 import dumpGraphToGraphViz from '../src/dumpGraphToGraphViz';
 import {DEFAULT_ENV, DEFAULT_OPTIONS, DEFAULT_TARGETS} from './test-utils';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 import type {
   Asset,
   AssetNode,
@@ -459,7 +460,7 @@ function changeAsset(
 // process.env.ATLASPACK_DUMP_GRAPHVIZ = '';
 // process.env.ATLASPACK_DUMP_GRAPHVIZ = 'symbols';
 
-describe('SymbolPropagation', () => {
+const symbolPropagationTests = (symbolPropagationLiveSetPop: boolean) => {
   it('basic tree', async () => {
     // prettier-ignore
     await testPropagation(
@@ -763,5 +764,240 @@ describe('SymbolPropagation', () => {
         ['/c.js', '/a.js', [['real', {local: 'a$real', isWeak: true}]], [['real']]],
       ],
     );
+  });
+
+  it('visits assets in a stable order on a graph with cycles', () => {
+    // A seeded linear congruential generator, so the graph is the same on every run.
+    let seed = 42;
+    let random = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % n;
+    };
+
+    let count = 40;
+    let name = (i: number) => (i === 0 ? '/index.js' : `/m${i}.js`);
+    let assets: Array<[FilePath, any, boolean]> = [[name(0), [], true]];
+    for (let i = 1; i < count; i++) {
+      assets.push([
+        name(i),
+        [
+          ['x', {local: 'x'}],
+          ['y', {local: 'y'}],
+        ],
+        i % 2 === 0,
+      ]);
+    }
+    let edges = new Set<string>();
+    let dependencies: Array<[FilePath, FilePath, any]> = [];
+    let addDependency = (from: number, to: number) => {
+      let key = `${from}:${to}`;
+      if (from === to || to === 0 || edges.has(key)) return;
+      edges.add(key);
+      let symbol = random(2) === 0 ? 'x' : 'y';
+      dependencies.push([
+        name(from),
+        name(to),
+        [[symbol, {local: symbol, isWeak: false}]],
+      ]);
+    };
+    // A spanning tree from the entry, then extra edges that form cycles.
+    for (let i = 1; i < count; i++) {
+      addDependency(random(i), i);
+    }
+    for (let i = 0; i < 60; i++) {
+      addDependency(random(count), random(count));
+    }
+
+    let {graph, changedAssets} = createAssetGraph(assets, dependencies);
+
+    // Every asset visit in both traversals looks up the asset's incoming
+    // dependencies, so this records the order in which assets are visited.
+    let visits: Array<string> = [];
+    let getIncomingDependencies = graph.getIncomingDependencies.bind(graph);
+    graph.getIncomingDependencies = (asset: Asset) => {
+      visits.push(fromProjectPathUnix(asset.filePath));
+      return getIncomingDependencies(asset);
+    };
+    let takeVisits = () =>
+      visits
+        .splice(0)
+        .map((f: any) => (f === '/index.js' ? '0' : f.slice(2, -3)))
+        .join(' ');
+
+    handlePropagationErrors(
+      propagateSymbols({
+        options: DEFAULT_OPTIONS,
+        assetGraph: graph,
+        changedAssetsPropagation: new Set(changedAssets.keys()),
+        assetGroupsWithRemovedParents: new Set(),
+        previousErrors: undefined,
+      }),
+    );
+    let initialVisits = takeVisits();
+
+    // An incremental change to a few assets takes the queue-only path of the
+    // up traversal instead of the full pass.
+    let [from, to] = dependencies[7];
+    let changed = [
+      ...changeDependency(graph, from.slice(1), to, (symbols: any) => {
+        symbols.set('y', {local: 'y', isWeak: false, loc: undefined});
+      }),
+      ...changeAsset(graph, 'm11.js', (symbols: any) => {
+        symbols.set('z', {local: 'z', loc: undefined});
+      }),
+    ];
+    handlePropagationErrors(
+      propagateSymbols({
+        options: DEFAULT_OPTIONS,
+        assetGraph: graph,
+        changedAssetsPropagation: new Set(new Map(changed).keys()),
+        assetGroupsWithRemovedParents: new Set(),
+      }),
+    );
+    let incrementalVisits = takeVisits();
+
+    // Recorded before the worklists were changed to pop through a live
+    // iterator. The order decides which nodes are revisited, so it must not move.
+    assert.equal(
+      initialVisits,
+      '0 1 2 4 8 16 24 32 3 6 12 14 9 15 17 25 32 16 24 20 39 8 5 7 10 19 21 ' +
+        '22 18 34 27 28 13 23 29 35 11 26 33 37 30 31 36 38 1 13 23 5 3 29 35 ' +
+        '7 11 10 19 6 2 21 22 12 38 26 33 18 34 14 4 37 27 9 15 17 25 30 31 ' +
+        '36 28 20 39 24 16 32 8 0 0 5 3 2 7 6 10 12 4 26 18 14 27 9 8 28 20 16 ' +
+        '24 32 32 24',
+    );
+    assert.equal(incrementalVisits, '0 8 11 8 0 11 0');
+  });
+
+  it('creates a Set iterator per worklist pop only without symbolPropagationLiveSetPop', () => {
+    let assets: Array<[FilePath, any, boolean]> = [['/index.js', [], true]];
+    let dependencies: Array<[FilePath, FilePath, any]> = [];
+    for (let i = 1; i < 30; i++) {
+      assets.push([`/m${i}.js`, [['x', {local: 'x'}]], false]);
+      dependencies.push([
+        i === 1 ? '/index.js' : `/m${i - 1}.js`,
+        `/m${i}.js`,
+        [['x', {local: 'x', isWeak: false}]],
+      ]);
+    }
+    let {graph, changedAssets} = createAssetGraph(assets, dependencies);
+
+    // Each setPop() call creates a new iterator through Set.prototype.values.
+    let values = Set.prototype.values;
+    let iterators = 0;
+    Set.prototype.values = function (this: Set<unknown>) {
+      iterators++;
+      return values.call(this);
+    } as any;
+    try {
+      handlePropagationErrors(
+        propagateSymbols({
+          options: DEFAULT_OPTIONS,
+          assetGraph: graph,
+          changedAssetsPropagation: new Set(changedAssets.keys()),
+          assetGroupsWithRemovedParents: new Set(),
+          previousErrors: undefined,
+        }),
+      );
+    } finally {
+      Set.prototype.values = values;
+    }
+
+    if (symbolPropagationLiveSetPop) {
+      assert(iterators < 10, `${iterators} iterators`);
+    } else {
+      assert(iterators >= 30, `${iterators} iterators`);
+    }
+  });
+};
+
+for (let symbolPropagationLiveSetPop of [false, true]) {
+  describe(`SymbolPropagation (symbolPropagationLiveSetPop: ${String(
+    symbolPropagationLiveSetPop,
+  )})`, () => {
+    beforeEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, symbolPropagationLiveSetPop});
+    });
+
+    afterEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+    });
+
+    symbolPropagationTests(symbolPropagationLiveSetPop);
+  });
+}
+
+describe('createSetPopper', () => {
+  // The old way to pop the first entry of a Set.
+  function setPop<T>(set: Set<T>): T {
+    let v = nullthrows(set.values().next().value);
+    set.delete(v);
+    return v;
+  }
+
+  it('pops entries in insertion order, including entries added while popping', () => {
+    let set = new Set([1, 2, 3]);
+    let pop = createSetPopper(set);
+    assert.equal(pop(), 1);
+    set.add(4);
+    set.add(1);
+    set.delete(3);
+    assert.deepEqual([pop(), pop(), pop()], [2, 4, 1]);
+    assert.equal(set.size, 0);
+  });
+
+  it('keeps popping after the set was drained and refilled', () => {
+    let set = new Set([1]);
+    let pop = createSetPopper(set);
+    assert.equal(pop(), 1);
+    assert.throws(() => pop());
+    set.add(2);
+    set.add(1);
+    assert.deepEqual([pop(), pop()], [2, 1]);
+    assert.throws(() => pop());
+  });
+
+  it('pops the same sequence as values().next() on random scripts', () => {
+    let seed = 7;
+    let random = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed % n;
+    };
+
+    for (let script = 0; script < 300; script++) {
+      let domain = [4, 32, 1000][script % 3];
+      let initial = Array.from({length: random(domain)}, () => random(domain));
+      let expected = new Set(initial);
+      let actual = new Set(initial);
+      let pop = createSetPopper(actual);
+      let expectedPops: Array<number> = [];
+      let actualPops: Array<number> = [];
+
+      for (let step = 0; step < 400; step++) {
+        let op = random(10);
+        if (op < 4) {
+          let v = random(domain);
+          expected.add(v);
+          actual.add(v);
+        } else if (op < 5) {
+          let v = random(domain);
+          expected.delete(v);
+          actual.delete(v);
+        } else if (op < 9) {
+          if (expected.size > 0) {
+            expectedPops.push(setPop(expected));
+            actualPops.push(pop());
+          }
+        } else {
+          while (expected.size > 0) {
+            expectedPops.push(setPop(expected));
+            actualPops.push(pop());
+          }
+        }
+      }
+
+      assert.deepEqual(actualPops, expectedPops);
+      assert.deepEqual([...actual], [...expected]);
+    }
   });
 });
