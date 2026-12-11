@@ -18,10 +18,14 @@ function loadBundleConfigs(
   nodes: Array<Node>,
   bundleCount: number,
   shouldOptimize = true,
+  flagPerBundle?: Array<boolean>,
 ): Array<{ids: Array<string>; cacheKey: string | undefined}> {
   let optimizer = loadOptimizer();
   let results = [];
   for (let i = 0; i < bundleCount; i++) {
+    if (flagPerBundle != null) {
+      setCacheKeyFlag(flagPerBundle[i]);
+    }
     let cacheKey: string | undefined;
     let result = optimizer.loadBundleConfig({
       bundle: {name: `bundle${i}.js`, env: {shouldOptimize}},
@@ -115,6 +119,22 @@ describe('InlineRequires', () => {
         assert.deepEqual(ids, ['p1', 'p3']);
         assert.equal(typeof cacheKey, 'string');
         assert.equal(cacheKey, configs[0].cacheKey);
+      }
+    });
+
+    it('sets the key of the existing id set when the flag turns on after the first bundle', () => {
+      let nodes = [asset('1', true), asset('2', false), asset('3', true)];
+      setCacheKeyFlag(true);
+      let expectedKey = loadBundleConfigs(nodes, 1)[0].cacheKey;
+
+      let configs = loadBundleConfigs(nodes, 3, true, [false, true, true]);
+
+      assert.deepEqual(
+        configs.map(({cacheKey}) => cacheKey),
+        [undefined, expectedKey, expectedKey],
+      );
+      for (let {ids} of configs) {
+        assert.deepEqual(ids, ['p1', 'p3']);
       }
     });
 
