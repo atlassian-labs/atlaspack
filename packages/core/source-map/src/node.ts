@@ -1,6 +1,7 @@
 import type {VLQMap, GenerateEmptyMapOptions} from './types';
 import SourceMap, {SOURCE_MAP_VERSION} from './SourceMap';
 import {SourceMap as AtlaspackSourceMap} from '@atlaspack/rust';
+import {getFeatureFlag} from '@atlaspack/feature-flags';
 
 // Re-export types for consumers
 export type * from './types';
@@ -11,7 +12,9 @@ export default class NodeSourceMap extends SourceMap {
   constructor(projectRoot: string = '/', buffer?: Buffer) {
     super(projectRoot);
     this.projectRoot = projectRoot;
-    this.sourceMapInstance = new AtlaspackSourceMap(projectRoot, buffer);
+    this.sourceMapInstance = getFeatureFlag('sourceMapNameIndex')
+      ? new AtlaspackSourceMap(projectRoot, buffer, true)
+      : new AtlaspackSourceMap(projectRoot, buffer);
   }
 
   addVLQMap(

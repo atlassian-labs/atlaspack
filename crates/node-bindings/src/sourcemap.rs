@@ -19,9 +19,14 @@ pub struct JsSourceMap {
 #[napi]
 impl JsSourceMap {
   #[napi(constructor)]
-  pub fn new(project_root: String, buffer: Option<Buffer>) -> Result<Self> {
+  pub fn new(
+    project_root: String,
+    buffer: Option<Buffer>,
+    name_index: Option<bool>,
+  ) -> Result<Self> {
     let project_root_path = Path::new(&project_root);
-    let source_map = match buffer {
+    let name_index = name_index.unwrap_or(false);
+    let mut source_map = match buffer {
       Some(buffer) => {
         if buffer.is_empty() {
           return Err(napi::Error::new(
@@ -37,13 +42,17 @@ impl JsSourceMap {
               format!("SourceMap JSON is not valid UTF-8: {}", e),
             )
           })?;
-          SourceMap::from_json(project_root_path, json_str).map_err(to_napi_error)?
+          SourceMap::from_json_with_name_index(project_root_path, json_str, name_index)
+            .map_err(to_napi_error)?
         } else {
           SourceMap::from_buffer(project_root_path, &buffer).map_err(to_napi_error)?
         }
       }
       None => SourceMap::new(project_root_path),
     };
+    if name_index {
+      source_map.set_name_index(true);
+    }
     Ok(JsSourceMap { source_map })
   }
 

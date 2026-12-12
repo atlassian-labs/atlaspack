@@ -437,6 +437,40 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @author mattcompiles <mjones4@atlassian.com>
    */
   fixExportStarNamespaceOverwrite: process.env.ATLASPACK_BUILD_ENV === 'test',
+
+  /**
+   * Pop symbol propagation worklists through one live Set iterator instead of
+   * creating a new iterator per pop, which is quadratic on large graphs. The
+   * pop order is unchanged.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  symbolPropagationLiveSetPop: false,
+
+  /**
+   * Compute bundle content hashes in getBundleGraphHash without per-node allocations.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  bundleGraphHashFast: false,
+
+  /**
+   * Skip redundant BitSet work in the default bundler's createIdealGraph.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  idealGraphSetWorkCuts: false,
+
+  /**
+   * Intern source map names and sources through a hash index instead of a linear scan.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  sourceMapNameIndex: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;

@@ -149,6 +149,13 @@ export default class BundleGraph {
   _graph: ContentGraph<BundleGraphNode, BundleGraphEdgeType>;
   _bundlePublicIds /*: Set<string> */ = new Set<string>();
   _conditions /*: Map<string, Condition> */ = new Map<string, Condition>();
+  /**
+   * Scratch space for _getContentHashFast, indexed by node id. A node is visited, or
+   * contained in the bundle being hashed, when its slot holds the current epoch.
+   */
+  _contentHashVisited: Uint32Array = new Uint32Array(0);
+  _contentHashContained: Uint32Array = new Uint32Array(0);
+  _contentHashEpoch: number = 0;
 
   constructor({
     graph,
@@ -2478,6 +2485,12 @@ export default class BundleGraph {
       return existingHash;
     }
 
+    if (getFeatureFlag('bundleGraphHashFast')) {
+      let hashHex = this._getContentHashFast(bundle);
+      this._bundleContentHashes.set(bundle.id, hashHex);
+      return hashHex;
+    }
+
     let hash = new Hash();
     // TODO: sort??
     this.traverseAssets(bundle, (asset) => {
@@ -2491,6 +2504,99 @@ export default class BundleGraph {
     let hashHex = hash.finish();
     this._bundleContentHashes.set(bundle.id, hashHex);
     return hashHex;
+  }
+
+  /**
+   * Same value as the traverseAssets hash in getContentHash, without its
+   * per-node allocations. Used when `bundleGraphHashFast` is on.
+   */
+  _getContentHashFast(bundle: Bundle): string {
+    // Hashes `publicId:id:outputHash` of each asset in traverseAssets order.
+    // This is the same walk as traverseBundle, without its per-node allocations.
+    let graph = this._graph;
+    let nodes = graph.nodes;
+    if (
+      this._contentHashVisited.length < nodes.length ||
+      this._contentHashEpoch === 0xffffffff
+    ) {
+      this._contentHashVisited = new Uint32Array(nodes.length);
+      this._contentHashContained = new Uint32Array(nodes.length);
+      this._contentHashEpoch = 0;
+    }
+    let epoch = ++this._contentHashEpoch;
+    let visited = this._contentHashVisited;
+    let contained = this._contentHashContained;
+
+    let bundleNodeId = graph.getNodeIdByContentKey(bundle.id);
+    graph.adjacencyList.forEachNodeIdConnectedFromReverse(
+      bundleNodeId,
+      (nodeId) => {
+        contained[nodeId] = epoch;
+        return false;
+      },
+      bundleGraphEdgeTypes.contains,
+    );
+
+    let stack: Array<NodeId> = [];
+    let push = (nodeId: NodeId) => {
+      if (visited[nodeId] !== epoch) {
+        stack.push(nodeId);
+      }
+      return false;
+    };
+
+    let entryAssetIds = bundle.entryAssetIds;
+    let rootChildren = graph.getNodeIdsConnectedFrom(bundleNodeId);
+    if (entryAssetIds.length > 0) {
+      rootChildren.sort((a, b) => {
+        let aIndex = entryAssetIds.indexOf(nullthrows(nodes[a]).id);
+        let bIndex = entryAssetIds.indexOf(nullthrows(nodes[b]).id);
+        if (aIndex === bIndex) {
+          return 0;
+        } else if (aIndex === -1) {
+          return 1;
+        } else if (bIndex === -1) {
+          return -1;
+        }
+        return aIndex - bIndex;
+      });
+    }
+    visited[bundleNodeId] = epoch;
+    for (let i = rootChildren.length - 1; i >= 0; i--) {
+      push(rootChildren[i]);
+    }
+
+    let content = '';
+    for (let nodeId = stack.pop(); nodeId != null; nodeId = stack.pop()) {
+      let node = nodes[nodeId];
+      if (node == null || visited[nodeId] === epoch) {
+        continue;
+      }
+      visited[nodeId] = epoch;
+      if (
+        contained[nodeId] !== epoch ||
+        (node.type !== 'asset' && node.type !== 'dependency')
+      ) {
+        continue;
+      }
+      if (node.type === 'asset') {
+        let asset = node.value;
+        content +=
+          this.getAssetPublicId(asset) +
+          ':' +
+          asset.id +
+          ':' +
+          (asset.outputHash ?? '');
+      }
+      graph.adjacencyList.forEachNodeIdConnectedFromReverse(
+        nodeId,
+        push,
+        bundleGraphEdgeTypes.null,
+      );
+    }
+
+    // One-shot xxh3 over the concatenation equals the streaming hash of the parts.
+    return hashString(content);
   }
 
   getInlineBundles(bundle: Bundle): Array<Bundle> {
