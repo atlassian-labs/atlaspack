@@ -30,6 +30,17 @@ import {requestTypes} from '../RequestTracker';
 // paths and hashes.
 const devDepRequestCache: WeakMap<Invalidations, DevDepRequest> = new WeakMap();
 
+type PendingDevDepHash = {
+  filePaths: ReadonlyArray<ProjectPath>;
+  hash: Promise<string>;
+};
+
+// Pending work shares the project's relative paths and file hashes.
+const pendingDevDepHashes = createBuildCache<
+  AtlaspackOptions,
+  WeakMap<Invalidations, PendingDevDepHash>
+>();
+
 export async function createDevDependency(
   opts: InternalDevDepOptions,
   requestDevDeps: Map<string, string>,
@@ -70,21 +81,32 @@ export async function createDevDependency(
     return cached;
   }
 
-  let invalidateOnFileChangeProject = [
-    ...invalidations.invalidateOnFileChange,
-  ].map((f) => toProjectPath(options.projectRoot, f));
-
-  // It is possible for a transformer to have multiple different hashes due to
-  // different dependencies (e.g. conditional requires) so we must always
-  // recompute the hash and compare rather than only sending a transformer
-  // dev dependency once.
-  hash = await getInvalidationHash(
-    invalidateOnFileChangeProject.map((f) => ({
-      type: 'file',
-      filePath: f,
-    })),
-    options,
-  );
+  let pendingHashes = pendingDevDepHashes.get(options);
+  if (pendingHashes == null) {
+    pendingHashes = new WeakMap();
+    pendingDevDepHashes.set(options, pendingHashes);
+  }
+  let pendingHash = pendingHashes.get(invalidations);
+  if (pendingHash == null) {
+    const filePaths = Array.from(invalidations.invalidateOnFileChange, (file) =>
+      toProjectPath(options.projectRoot, file),
+    );
+    pendingHash = {
+      filePaths,
+      hash: getInvalidationHash(
+        filePaths.map((filePath) => ({type: 'file', filePath})),
+        options,
+      ),
+    };
+    pendingHashes.set(invalidations, pendingHash);
+  }
+  try {
+    hash = await pendingHash.hash;
+  } finally {
+    if (pendingHashes.get(invalidations) === pendingHash) {
+      pendingHashes.delete(invalidations);
+    }
+  }
 
   let devDepRequest: DevDepRequest = {
     specifier,
@@ -93,12 +115,14 @@ export async function createDevDependency(
     invalidateOnFileCreate: invalidations.invalidateOnFileCreate.map((i) =>
       invalidateOnFileCreateToInternal(options.projectRoot, i),
     ),
-    invalidateOnFileChange: new Set(invalidateOnFileChangeProject),
+    invalidateOnFileChange: new Set(pendingHash.filePaths),
     invalidateOnStartup: invalidations.invalidateOnStartup,
     additionalInvalidations,
   };
 
-  devDepRequestCache.set(invalidations, devDepRequest);
+  if (pendingDevDepHashes.get(options) === pendingHashes) {
+    devDepRequestCache.set(invalidations, devDepRequest);
+  }
   return devDepRequest;
 }
 
