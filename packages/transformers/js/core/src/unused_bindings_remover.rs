@@ -447,6 +447,13 @@ impl swc_core::ecma::visit::Visit for BindingCollector<'_> {
       AssignTarget::Simple(SimpleAssignTarget::Member(member)) => {
         member.visit_with(self);
       }
+      // For destructuring assignments like [foo] = value, the identifiers are assignment targets
+      // of existing bindings, so keep those bindings and visit the expressions in the pattern
+      AssignTarget::Pat(target) => {
+        let pat = Pat::from(target.clone());
+        self.mark_bindings_in_pat_as_used(&pat);
+        self.visit_pat(&pat);
+      }
       // For other assignment targets, use default visiting
       _ => {
         assign.left.visit_with(self);
@@ -478,6 +485,7 @@ impl swc_core::ecma::visit::Visit for BindingCollector<'_> {
 
   // Don't visit patterns (they're declarations, not references)
   // But we need to visit default values in patterns
+  // (and computed keys and member expression targets), at any depth
   fn visit_pat(&mut self, pat: &Pat) {
     match pat {
       Pat::Assign(assign) => {
@@ -495,10 +503,8 @@ impl swc_core::ecma::visit::Visit for BindingCollector<'_> {
               if let PropName::Computed(computed) = &kv.key {
                 computed.expr.visit_with(self);
               }
-              // Visit default values in nested patterns like { b: b = foo }
-              if let Pat::Assign(assign) = &*kv.value {
-                assign.right.visit_with(self);
-              }
+              // Visit default values in nested patterns like { b: b = foo } or { b: { c = foo } }
+              self.visit_pat(&kv.value);
             }
             ObjectPatProp::Assign(assign) => {
               // Visit default values like { foo = defaultValue }
@@ -506,13 +512,30 @@ impl swc_core::ecma::visit::Visit for BindingCollector<'_> {
                 value.visit_with(self);
               }
             }
-            _ => {}
+            ObjectPatProp::Rest(rest) => self.visit_pat(&rest.arg),
           }
         }
       }
-      _ => {}
+      Pat::Array(arr) => {
+        for elem in arr.elems.iter().flatten() {
+          self.visit_pat(elem);
+        }
+      }
+      Pat::Rest(rest) => self.visit_pat(&rest.arg),
+      // Member expression targets in assignment patterns: `[obj.prop] = value`
+      Pat::Expr(expr) => expr.visit_with(self),
+      // Don't visit other children - patterns themselves are declarations not usages
+      Pat::Ident(_) | Pat::Invalid(_) => {}
     }
-    // Don't visit other children - patterns themselves are declarations not usages
+  }
+
+  // The identifiers in `for (x of xs)` and `for ([x] of xs)` are assignment targets of existing
+  // bindings, so the bindings must be kept. `for (const x of xs)` declares them instead.
+  fn visit_for_head(&mut self, head: &ForHead) {
+    if let ForHead::Pat(pat) = head {
+      self.mark_bindings_in_pat_as_used(pat);
+    }
+    head.visit_children_with(self);
   }
 }
 
@@ -2133,6 +2156,115 @@ mod tests {
             yield 1;
         }
         gen().next();
+      "#}
+    );
+  }
+
+  // ===========================================================================
+  // References inside destructuring patterns
+  // ===========================================================================
+
+  fn run(code: &str) -> String {
+    run_test_visit(code, |_: RunTestContext| UnusedBindingsRemover::new()).output_code
+  }
+
+  #[test]
+  fn test_keeps_binding_used_in_nested_object_pattern_default() {
+    let code = indoc! {r#"
+      import { foo } from "foo";
+      export const f = ({ a: { b = foo } = {} })=>b;
+    "#};
+    assert_eq!(run(code), code);
+  }
+
+  #[test]
+  fn test_keeps_binding_used_in_array_pattern_default() {
+    let code = indoc! {r#"
+      import { foo } from "foo";
+      const bar = 1;
+      const [a = foo, [b = bar]] = arr;
+      console.log(a, b);
+    "#};
+    assert_eq!(run(code), code);
+  }
+
+  #[test]
+  fn test_keeps_binding_used_in_array_rest_pattern_default() {
+    let code = indoc! {r#"
+      const foo = 1;
+      const [...[a = foo]] = arr;
+      console.log(a);
+    "#};
+    assert_eq!(run(code), code);
+  }
+
+  #[test]
+  fn test_keeps_binding_used_in_nested_computed_key() {
+    let code = indoc! {r#"
+      const key = "k";
+      const { a: { [key]: b } } = obj;
+      console.log(b);
+    "#};
+    assert_eq!(run(code), code);
+  }
+
+  #[test]
+  fn test_keeps_binding_used_in_nested_for_of_pattern_default() {
+    let code = indoc! {r#"
+      const foo = 1;
+      for (const { a: { b = foo } } of items)console.log(b);
+    "#};
+    assert_eq!(run(code), code);
+  }
+
+  #[test]
+  fn test_keeps_binding_used_as_member_target_in_destructuring_assignment() {
+    let code = indoc! {r#"
+      const obj = {};
+      const key = "k";
+      [obj.a, obj[key]] = arr;
+      ({ b: obj.b } = src);
+    "#};
+    assert_eq!(run(code), code);
+  }
+
+  #[test]
+  fn test_keeps_binding_assigned_by_destructuring_assignment() {
+    let code = indoc! {r#"
+      let a;
+      let b;
+      [a] = arr;
+      ({ c: b } = src);
+    "#};
+    assert_eq!(run(code), code);
+  }
+
+  #[test]
+  fn test_keeps_binding_assigned_by_for_in_and_for_of_head() {
+    let code = indoc! {r#"
+      let a;
+      let b;
+      let c;
+      for (a of items);
+      for(b in obj);
+      for ([c] of items);
+    "#};
+    assert_eq!(run(code), code);
+  }
+
+  #[test]
+  fn test_still_removes_unused_bindings_next_to_destructuring_defaults() {
+    assert_eq!(
+      run(indoc! {r#"
+        const unused = 1;
+        const foo = 2;
+        const [a = foo] = arr;
+        console.log(a);
+      "#}),
+      indoc! {r#"
+        const foo = 2;
+        const [a = foo] = arr;
+        console.log(a);
       "#}
     );
   }
