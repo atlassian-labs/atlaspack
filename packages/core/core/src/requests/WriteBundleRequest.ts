@@ -694,13 +694,15 @@ function replaceStream(
       }
 
       const pushLen = replacedLength - BOUNDARY_LENGTH;
-      const pushed = advanceLineColumn(
-        outputLine,
-        outputColumn,
-        replaced.subarray(0, pushLen),
-      );
-      outputLine = pushed.line;
-      outputColumn = pushed.column;
+      if (replacements) {
+        const pushed = advanceLineColumn(
+          outputLine,
+          outputColumn,
+          replaced.subarray(0, pushLen),
+        );
+        outputLine = pushed.line;
+        outputColumn = pushed.column;
+      }
 
       boundaryStr = replaced.subarray(
         replacedLength - BOUNDARY_LENGTH,
