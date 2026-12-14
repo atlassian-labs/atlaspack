@@ -633,67 +633,117 @@ function advanceLineColumn(
   return {line, column};
 }
 
-function replaceStream(
+// Replaces the hash references in a stream that arrived as a single chunk. The
+// output is returned as slices of the chunk and the replacement strings, so no
+// byte is copied. Returns null when the output would be shorter than the
+// boundary or longer than the input: replaceStream's per-chunk step handles
+// those cases in its own way.
+function replaceHashRefsInBuffer(
+  buf: Buffer,
+  hashRefToNameHash: Map<string, string>,
+): Array<Buffer> | null {
+  let parts: Array<Buffer> = [];
+  let length = 0;
+  let lastMatchI = 0;
+  while (lastMatchI < buf.byteLength) {
+    let matchI = buf.indexOf(HASH_REF_PREFIX, lastMatchI);
+    if (matchI === -1) {
+      parts.push(buf.subarray(lastMatchI));
+      length += buf.byteLength - lastMatchI;
+      break;
+    }
+    let match = buf
+      .subarray(matchI, matchI + HASH_REF_PLACEHOLDER_LEN)
+      .toString();
+    let replacement = Buffer.from(hashRefToNameHash.get(match) ?? match);
+    parts.push(buf.subarray(lastMatchI, matchI), replacement);
+    length += matchI - lastMatchI + replacement.byteLength;
+    lastMatchI = matchI + HASH_REF_PLACEHOLDER_LEN;
+  }
+  if (length < BOUNDARY_LENGTH || length > buf.byteLength) {
+    return null;
+  }
+  return parts;
+}
+
+export function replaceStream(
   hashRefToNameHash: Map<string, string>,
   replacements?: HashRefReplacement[],
-) {
+): Transform {
+  if (getFeatureFlag('writeZeroCopy')) {
+    return replaceStreamZeroCopy(hashRefToNameHash, replacements);
+  }
+  return replaceStreamLegacy(hashRefToNameHash, replacements);
+}
+
+type TransformCallback = (
+  error?: Error | null | undefined,
+  data?: Buffer | string | null | undefined,
+) => void;
+
+// The per-chunk step of replaceStream. `replaceChunk` returns the output that
+// is ready to emit, and `flush` returns the tail held back for a reference
+// that may continue in the next chunk.
+function createChunkReplacer(
+  hashRefToNameHash: Map<string, string>,
+  replacements?: HashRefReplacement[],
+): {replaceChunk: (chunk: Buffer | string) => Buffer; flush: () => Buffer} {
   let boundaryStr = Buffer.alloc(0);
-  let replaced = Buffer.alloc(0);
   let outputLine = 0;
   let outputColumn = 0;
-  return new Transform({
-    transform(
-      chunk: Buffer | string,
-      encoding: string,
-      cb: (
-        error?: Error | null | undefined,
-        data?: Buffer | string | null | undefined,
-      ) => void,
-    ) {
-      let str = Buffer.concat([boundaryStr, Buffer.from(chunk)]);
-      let lastMatchI = 0;
-      if (replaced.length < str.byteLength) {
-        replaced = Buffer.alloc(str.byteLength);
-      }
-      let replacedLength = 0;
 
-      while (lastMatchI < str.byteLength) {
-        let matchI = str.indexOf(HASH_REF_PREFIX, lastMatchI);
-        if (matchI === -1) {
-          replaced.set(
-            str.subarray(lastMatchI, str.byteLength),
-            replacedLength,
+  function replaceChunk(chunk: Buffer | string): Buffer {
+    let str = Buffer.concat([boundaryStr, Buffer.from(chunk)]);
+    let lastMatchI = 0;
+    // Emitted output is a slice of this buffer and may still be queued
+    // downstream, so every chunk gets its own.
+    let replaced = Buffer.allocUnsafe(str.byteLength);
+    let replacedLength = 0;
+
+    while (lastMatchI < str.byteLength) {
+      let matchI = str.indexOf(HASH_REF_PREFIX, lastMatchI);
+      let matchEnd = matchI + HASH_REF_PLACEHOLDER_LEN;
+      let isCutOff = matchI === -1 || matchEnd > str.byteLength;
+      let nameHash = isCutOff
+        ? undefined
+        : hashRefToNameHash.get(str.subarray(matchI, matchEnd).toString());
+      if (isCutOff) {
+        // No reference, or one cut off by the end of the chunk, which stays
+        // in the boundary until the rest arrives.
+        replaced.set(str.subarray(lastMatchI, str.byteLength), replacedLength);
+        replacedLength += str.byteLength - lastMatchI;
+        break;
+      } else if (nameHash == null) {
+        replaced.set(str.subarray(lastMatchI, matchEnd), replacedLength);
+        replacedLength += matchEnd - lastMatchI;
+        lastMatchI = matchEnd;
+      } else {
+        let replacement = Buffer.from(nameHash);
+        // Copy pre-match content FIRST so position calculation includes it
+        replaced.set(str.subarray(lastMatchI, matchI), replacedLength);
+        replacedLength += matchI - lastMatchI;
+        if (replacements) {
+          const pos = advanceLineColumn(
+            outputLine,
+            outputColumn,
+            replaced.subarray(0, replacedLength),
           );
-          replacedLength += str.byteLength - lastMatchI;
-          break;
-        } else {
-          let match = str
-            .subarray(matchI, matchI + HASH_REF_PREFIX_LEN + HASH_REF_HASH_LEN)
-            .toString();
-          let replacement = Buffer.from(hashRefToNameHash.get(match) ?? match);
-          // Copy pre-match content FIRST so position calculation includes it
-          replaced.set(str.subarray(lastMatchI, matchI), replacedLength);
-          replacedLength += matchI - lastMatchI;
-          if (replacements) {
-            const pos = advanceLineColumn(
-              outputLine,
-              outputColumn,
-              replaced.subarray(0, replacedLength),
-            );
-            replacements.push({
-              line: pos.line,
-              column: pos.column,
-              originalLength: HASH_REF_PLACEHOLDER_LEN,
-              newLength: replacement.byteLength,
-            });
-          }
-          replaced.set(replacement, replacedLength);
-          replacedLength += replacement.byteLength;
-          lastMatchI = matchI + HASH_REF_PREFIX_LEN + HASH_REF_HASH_LEN;
+          replacements.push({
+            line: pos.line,
+            column: pos.column,
+            originalLength: HASH_REF_PLACEHOLDER_LEN,
+            newLength: replacement.byteLength,
+          });
         }
+        replaced.set(replacement, replacedLength);
+        replacedLength += replacement.byteLength;
+        lastMatchI = matchEnd;
       }
+    }
 
-      const pushLen = replacedLength - BOUNDARY_LENGTH;
+    // A chunk shorter than the boundary is held back whole.
+    const pushLen = Math.max(0, replacedLength - BOUNDARY_LENGTH);
+    if (replacements) {
       const pushed = advanceLineColumn(
         outputLine,
         outputColumn,
@@ -701,22 +751,80 @@ function replaceStream(
       );
       outputLine = pushed.line;
       outputColumn = pushed.column;
+    }
 
-      boundaryStr = replaced.subarray(
-        replacedLength - BOUNDARY_LENGTH,
-        replacedLength,
-      );
-      let strUpToBoundary = replaced.subarray(0, pushLen);
-      cb(null, strUpToBoundary);
+    boundaryStr = replaced.subarray(pushLen, replacedLength);
+    return replaced.subarray(0, pushLen);
+  }
+
+  return {replaceChunk, flush: () => boundaryStr};
+}
+
+function replaceStreamZeroCopy(
+  hashRefToNameHash: Map<string, string>,
+  replacements?: HashRefReplacement[],
+): Transform {
+  let {replaceChunk, flush} = createChunkReplacer(
+    hashRefToNameHash,
+    replacements,
+  );
+  // Without replacement tracking, the first chunk is held until the stream ends
+  // or a second chunk arrives. Blobs read from the cache are a single chunk, and
+  // are then written with replaceHashRefsInBuffer. Streams of several chunks go
+  // through replaceChunk, in order.
+  let seenChunk = false;
+  let pendingChunk: Buffer | null = null;
+
+  return new Transform({
+    transform(chunk: Buffer | string, encoding: string, cb: TransformCallback) {
+      if (!seenChunk && !replacements && Buffer.isBuffer(chunk)) {
+        seenChunk = true;
+        pendingChunk = chunk;
+        cb();
+        return;
+      }
+      seenChunk = true;
+      if (pendingChunk != null) {
+        this.push(replaceChunk(pendingChunk));
+        pendingChunk = null;
+      }
+      cb(null, replaceChunk(chunk));
     },
 
-    flush(
-      cb: (
-        error?: Error | null | undefined,
-        data?: Buffer | string | null | undefined,
-      ) => void,
-    ) {
-      cb(null, boundaryStr);
+    flush(cb: TransformCallback) {
+      if (pendingChunk != null) {
+        let chunk = pendingChunk;
+        pendingChunk = null;
+        let parts = replaceHashRefsInBuffer(chunk, hashRefToNameHash);
+        if (parts != null) {
+          for (let part of parts) {
+            this.push(part);
+          }
+          cb();
+          return;
+        }
+        this.push(replaceChunk(chunk));
+      }
+      cb(null, flush());
+    },
+  });
+}
+
+function replaceStreamLegacy(
+  hashRefToNameHash: Map<string, string>,
+  replacements?: HashRefReplacement[],
+): Transform {
+  let {replaceChunk, flush} = createChunkReplacer(
+    hashRefToNameHash,
+    replacements,
+  );
+  return new Transform({
+    transform(chunk: Buffer | string, encoding: string, cb: TransformCallback) {
+      cb(null, replaceChunk(chunk));
+    },
+
+    flush(cb: TransformCallback) {
+      cb(null, flush());
     },
   });
 }

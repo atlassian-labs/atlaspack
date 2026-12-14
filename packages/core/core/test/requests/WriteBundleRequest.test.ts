@@ -1,12 +1,14 @@
 import assert from 'assert';
-import {Readable} from 'stream';
+import {Readable, Transform, Writable} from 'stream';
 import SourceMap from '@atlaspack/source-map';
 import {
   applyReplacementsToSourceMap,
   applyReplacementsToVLQMappings,
+  replaceStream,
   SourceMapHashRefRewriteStream,
   type HashRefReplacement,
 } from '../../src/requests/WriteBundleRequest';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 
 const HASH_REF = 'HASH_REF_0123456789abcdef'; // 25 chars
 const HASH_REPLACEMENT = 'a1b2c3d4'; // 8 chars
@@ -600,3 +602,417 @@ describe('SourceMapHashRefRewriteStream', () => {
     assert.strictEqual(outputJson, mapJson);
   });
 });
+
+for (const writeZeroCopy of [false, true]) {
+  describe(`replaceStream (writeZeroCopy: ${String(writeZeroCopy)})`, () => {
+    beforeEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, writeZeroCopy});
+    });
+
+    afterEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+    });
+
+    const PREFIX = 'HASH_REF_';
+    const PLACEHOLDER_LEN = 25;
+    const BOUNDARY_LENGTH = 40;
+
+    // The per-chunk algorithm replaceStream uses for streams of several chunks.
+    // Every input must give the same bytes as this reference.
+    function referenceReplaceStream(
+      hashRefToNameHash: Map<string, string>,
+      replacements?: HashRefReplacement[],
+    ): Transform {
+      let boundaryStr = Buffer.alloc(0);
+      let outputLine = 0;
+      let outputColumn = 0;
+      const advance = (line: number, column: number, buf: Buffer) => {
+        for (let i = 0; i < buf.length; i++) {
+          if (buf[i] === 0x0a) {
+            line++;
+            column = 0;
+          } else {
+            column++;
+          }
+        }
+        return {line, column};
+      };
+      return new Transform({
+        transform(chunk: Buffer, encoding: string, cb: any) {
+          let str = Buffer.concat([boundaryStr, Buffer.from(chunk)]);
+          let lastMatchI = 0;
+          let replaced = Buffer.alloc(str.byteLength);
+          let replacedLength = 0;
+          while (lastMatchI < str.byteLength) {
+            let matchI = str.indexOf(PREFIX, lastMatchI);
+            let matchEnd = matchI + PLACEHOLDER_LEN;
+            if (matchI === -1 || matchEnd > str.byteLength) {
+              replaced.set(str.subarray(lastMatchI), replacedLength);
+              replacedLength += str.byteLength - lastMatchI;
+              break;
+            }
+            let nameHash = hashRefToNameHash.get(
+              str.subarray(matchI, matchEnd).toString(),
+            );
+            if (nameHash == null) {
+              replaced.set(str.subarray(lastMatchI, matchEnd), replacedLength);
+              replacedLength += matchEnd - lastMatchI;
+              lastMatchI = matchEnd;
+              continue;
+            }
+            let replacement = Buffer.from(nameHash);
+            replaced.set(str.subarray(lastMatchI, matchI), replacedLength);
+            replacedLength += matchI - lastMatchI;
+            if (replacements) {
+              const pos = advance(
+                outputLine,
+                outputColumn,
+                replaced.subarray(0, replacedLength),
+              );
+              replacements.push({
+                line: pos.line,
+                column: pos.column,
+                originalLength: PLACEHOLDER_LEN,
+                newLength: replacement.byteLength,
+              });
+            }
+            replaced.set(replacement, replacedLength);
+            replacedLength += replacement.byteLength;
+            lastMatchI = matchEnd;
+          }
+          const pushLen = Math.max(0, replacedLength - BOUNDARY_LENGTH);
+          const pushed = advance(
+            outputLine,
+            outputColumn,
+            replaced.subarray(0, pushLen),
+          );
+          outputLine = pushed.line;
+          outputColumn = pushed.column;
+          boundaryStr = replaced.subarray(pushLen, replacedLength);
+          cb(null, replaced.subarray(0, pushLen));
+        },
+        flush(cb: any) {
+          cb(null, boundaryStr);
+        },
+      });
+    }
+
+    // Writes each chunk separately and copies every output chunk as it arrives.
+    async function run(
+      transform: Transform,
+      chunks: Array<Buffer>,
+    ): Promise<{output: Buffer; pieces: Array<Buffer>}> {
+      const pieces: Array<Buffer> = [];
+      const copies: Array<Buffer> = [];
+      const done = new Promise<void>((resolve, reject) => {
+        transform.on('data', (data: Buffer) => {
+          pieces.push(data);
+          copies.push(Buffer.from(data));
+        });
+        transform.on('end', () => resolve());
+        transform.on('error', reject);
+      });
+      for (const chunk of chunks) {
+        transform.write(chunk);
+      }
+      transform.end();
+      await done;
+      return {output: Buffer.concat(copies), pieces};
+    }
+
+    function split(buf: Buffer, offsets: Array<number>): Array<Buffer> {
+      const chunks: Array<Buffer> = [];
+      let start = 0;
+      for (const offset of [...offsets, buf.length]) {
+        if (offset > start) {
+          chunks.push(Buffer.from(buf.subarray(start, offset)));
+          start = offset;
+        }
+      }
+      return chunks;
+    }
+
+    async function assertSameAsReference(
+      map: Map<string, string>,
+      chunks: Array<Buffer>,
+      message?: string,
+    ) {
+      const expected = await run(
+        referenceReplaceStream(map),
+        chunks.map((c) => Buffer.from(c)),
+      );
+      const actual = await run(
+        replaceStream(map),
+        chunks.map((c) => Buffer.from(c)),
+      );
+      assert.deepStrictEqual(actual.output, expected.output, message);
+
+      const expectedReplacements: HashRefReplacement[] = [];
+      const actualReplacements: HashRefReplacement[] = [];
+      const expectedTracked = await run(
+        referenceReplaceStream(map, expectedReplacements),
+        chunks.map((c) => Buffer.from(c)),
+      );
+      const actualTracked = await run(
+        replaceStream(map, actualReplacements),
+        chunks.map((c) => Buffer.from(c)),
+      );
+      assert.deepStrictEqual(
+        actualTracked.output,
+        expectedTracked.output,
+        message,
+      );
+      assert.deepStrictEqual(actualReplacements, expectedReplacements, message);
+    }
+
+    const ref = (i: number) => PREFIX + i.toString(16).padStart(16, '0');
+    const map = new Map<string, string>();
+    for (let i = 0; i < 8; i++) {
+      map.set(ref(i), (i * 7919).toString(16).padStart(8, '0'));
+    }
+
+    it('replaces known references and keeps unknown ones in a single chunk', async () => {
+      const input = `import "./${ref(1)}.js";\nfoo(${ref(2)}, ${ref(99)});\n//# sourceMappingURL=${ref(3)}.js.map\n`;
+      const {output} = await run(replaceStream(map), [Buffer.from(input)]);
+      assert.strictEqual(
+        output.toString(),
+        input
+          .replace(ref(1), map.get(ref(1)) ?? '')
+          .replace(ref(2), map.get(ref(2)) ?? '')
+          .replace(ref(3), map.get(ref(3)) ?? ''),
+      );
+      await assertSameAsReference(map, [Buffer.from(input)]);
+    });
+
+    it(`writes a single chunk ${writeZeroCopy ? 'as slices of the input' : 'into its own buffer'}`, async () => {
+      // Buffer.alloc never uses the shared pool, so input.buffer belongs to input only.
+      const text = `${'a'.repeat(5000)}${ref(1)}${'b'.repeat(5000)}${ref(2)}c`;
+      const input = Buffer.alloc(text.length);
+      input.write(text);
+      const {output, pieces} = await run(replaceStream(map), [input]);
+
+      assert.deepStrictEqual(
+        output,
+        Buffer.from(
+          text
+            .replace(ref(1), map.get(ref(1)) ?? '')
+            .replace(ref(2), map.get(ref(2)) ?? ''),
+        ),
+      );
+      const sliced = pieces
+        .filter((piece) => piece.buffer === input.buffer)
+        .reduce((n, piece) => n + piece.length, 0);
+      assert.strictEqual(
+        sliced,
+        writeZeroCopy ? input.length - 2 * PLACEHOLDER_LEN : 0,
+      );
+    });
+
+    it('matches the reference for outputs around the 40 byte boundary', async () => {
+      for (let length = 0; length < 70; length++) {
+        for (const withRef of [false, true]) {
+          const text = withRef
+            ? (ref(1) + 'x'.repeat(length)).slice(0, Math.max(length, 25))
+            : 'x'.repeat(length);
+          await assertSameAsReference(
+            map,
+            text.length ? [Buffer.from(text)] : [],
+            `length ${length}, ref ${String(withRef)}`,
+          );
+        }
+      }
+    });
+
+    it('matches the reference for references split across chunks', async () => {
+      const input = Buffer.from(
+        `${'x'.repeat(30)}${ref(1)}yy${ref(2)}${ref(50)}${'z'.repeat(20)}${ref(3)}\n`,
+      );
+      for (let offset = 1; offset < input.length; offset++) {
+        await assertSameAsReference(
+          map,
+          split(input, [offset]),
+          `at ${offset}`,
+        );
+      }
+    });
+
+    // Feeds the stream into a sink that keeps each chunk by reference for
+    // `sinkDelayMs` before copying it, as a busy file stream does.
+    async function runWithDelayedSink(
+      transform: Transform,
+      chunks: Array<Buffer>,
+      sinkDelayMs: number,
+      writeGapMs: number,
+    ): Promise<Buffer> {
+      const copies: Array<Buffer> = [];
+      const sink = new Writable({
+        write(chunk: Buffer, encoding, cb) {
+          setTimeout(() => {
+            copies.push(Buffer.from(chunk));
+            cb();
+          }, sinkDelayMs);
+        },
+      });
+      const done = new Promise<void>((resolve, reject) => {
+        sink.on('finish', () => resolve());
+        sink.on('error', reject);
+        transform.on('error', reject);
+      });
+      transform.pipe(sink);
+      for (const chunk of chunks) {
+        transform.write(chunk);
+        if (writeGapMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, writeGapMs));
+        }
+      }
+      transform.end();
+      await done;
+      return Buffer.concat(copies);
+    }
+
+    const twoChunkInput = () => [
+      Buffer.from(`${'a'.repeat(300)}${ref(1)}${'b'.repeat(300)}`),
+      Buffer.from(`${'c'.repeat(100)}${ref(2)}${'d'.repeat(100)}`),
+    ];
+    const twoChunkOutput = Buffer.from(
+      `${'a'.repeat(300)}${map.get(ref(1))}${'b'.repeat(300)}` +
+        `${'c'.repeat(100)}${map.get(ref(2))}${'d'.repeat(100)}`,
+    );
+
+    it('keeps the bytes of two spaced chunks when the sink is slower than the stream', async () => {
+      const output = await runWithDelayedSink(
+        replaceStream(map),
+        twoChunkInput(),
+        5,
+        20,
+      );
+      assert.deepStrictEqual(output, twoChunkOutput);
+    });
+
+    const replaceAll = (text: string) =>
+      text.replace(/HASH_REF_\w{16}/g, (match) => map.get(match) ?? match);
+
+    it('does not change a chunk after emitting it', async () => {
+      const parts = [
+        `${'a'.repeat(300)}${ref(1)}${'b'.repeat(300)}`,
+        `${'c'.repeat(300)}${ref(2)}${'d'.repeat(300)}`,
+        `${'e'.repeat(300)}${ref(3)}${'f'.repeat(300)}`,
+        `${'g'.repeat(100)}${ref(4)}${'h'.repeat(100)}`,
+      ];
+      const output = await runWithDelayedSink(
+        replaceStream(map),
+        parts.map((part) => Buffer.from(part)),
+        5,
+        0,
+      );
+      assert.strictEqual(output.toString(), replaceAll(parts.join('')));
+    });
+
+    it('replaces references split across chunks', async () => {
+      const text = `${'x'.repeat(200)}${ref(1)}yy${ref(2)}${ref(50)}${'z'.repeat(200)}${ref(3)}${'w'.repeat(200)}\n`;
+      const input = Buffer.from(text);
+      for (let offset = 1; offset < input.length; offset++) {
+        const {output} = await run(replaceStream(map), split(input, [offset]));
+        assert.strictEqual(output.toString(), replaceAll(text), `at ${offset}`);
+      }
+    });
+
+    it('replaces references in chunks shorter than a reference', async () => {
+      const text = `0123456789${ref(1)}ab${ref(2)}${ref(50)}${'z'.repeat(90)}${ref(3)}\n`;
+      const input = Buffer.from(text);
+      for (const size of [1, 7, 20, 39, 40, 41]) {
+        const chunks: Array<Buffer> = [];
+        for (let i = 0; i < input.length; i += size) {
+          chunks.push(input.subarray(i, i + size));
+        }
+        const replacements: HashRefReplacement[] = [];
+        const {output} = await run(replaceStream(map, replacements), chunks);
+        assert.strictEqual(output.toString(), replaceAll(text), `size ${size}`);
+        assert.deepStrictEqual(
+          replacements,
+          [
+            {line: 0, column: 10, originalLength: 25, newLength: 8},
+            {line: 0, column: 20, originalLength: 25, newLength: 8},
+            {line: 0, column: 143, originalLength: 25, newLength: 8},
+          ],
+          `size ${size}`,
+        );
+      }
+    });
+
+    it('sizes each output buffer to its chunk', async () => {
+      const parts = [
+        `${'a'.repeat(1024 * 1024)}${ref(1)}`,
+        ...Array.from(
+          {length: 64},
+          (_, i) => `${'b'.repeat(999)}${ref(i % 8)}`,
+        ),
+      ];
+      const {output, pieces} = await run(
+        replaceStream(map),
+        parts.map((part) => Buffer.from(part)),
+      );
+      assert.strictEqual(output.toString(), replaceAll(parts.join('')));
+      for (const piece of pieces.slice(1)) {
+        assert.ok(
+          piece.buffer.byteLength <= Buffer.poolSize,
+          `${piece.length} byte chunk is backed by ${piece.buffer.byteLength} bytes`,
+        );
+      }
+    });
+
+    it('matches the reference for an output that is longer than its input', async () => {
+      const longMap = new Map([[ref(1), 'a-replacement-longer-than-the-ref']]);
+      const input = Buffer.from(`${'x'.repeat(50)}${ref(1)}`);
+      let expectedError;
+      try {
+        await run(referenceReplaceStream(longMap), [Buffer.from(input)]);
+      } catch (err: any) {
+        expectedError = err;
+      }
+      assert(expectedError instanceof RangeError);
+      await assert.rejects(
+        () => run(replaceStream(longMap), [Buffer.from(input)]),
+        RangeError,
+      );
+    });
+
+    it('matches the reference on random inputs and chunkings', async () => {
+      let seed = 7;
+      const random = () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed / 2147483648;
+      };
+      for (let i = 0; i < 3000; i++) {
+        const length = Math.floor(random() ** 3 * 3000);
+        let text = '';
+        while (text.length < length) {
+          const r = random();
+          if (r < 0.05) {
+            text += ref(Math.floor(random() * 10));
+          } else if (r < 0.07) {
+            text += PREFIX.slice(0, 1 + Math.floor(random() * 9));
+          } else if (r < 0.08) {
+            text += '\n';
+          } else {
+            text += String.fromCharCode(97 + Math.floor(random() * 26));
+          }
+        }
+        const input = Buffer.from(text.slice(0, length));
+        let chunks = input.length ? [input] : [];
+        if (random() < 0.3) {
+          const offsets: Array<number> = [];
+          for (
+            let o = 0;
+            o < input.length;
+            o += 1 + Math.floor(random() * 200)
+          ) {
+            offsets.push(o);
+          }
+          chunks = split(input, offsets);
+        }
+        await assertSameAsReference(map, chunks, `case ${i}`);
+      }
+    });
+  });
+}

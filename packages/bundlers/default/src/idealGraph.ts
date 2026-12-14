@@ -791,15 +791,28 @@ export function createIdealGraph(
   const availabilityOrder = bundleRootGraph.topoSort(ALL_EDGE_TYPES);
   let availabilityChanged = true;
   while (availabilityChanged) {
-    let previousAncestorAssets = ancestorAssets.map((set) =>
-      set == null ? null : set.clone(),
-    );
+    let previousAncestorAssets: Array<null | BitSet> | null = null;
+    if (setWorkCuts) {
+      // Within a pass, entry sets are reset to empty and every other set is either
+      // created or only shrinks, so these are the only ways a pass changes a set.
+      availabilityChanged = false;
+    } else {
+      previousAncestorAssets = ancestorAssets.map((set) =>
+        set == null ? null : set.clone(),
+      );
+    }
 
     // Entries always start with an empty availability set. Re-initialising them
     // each iteration keeps entries pinned while non-entry nodes carry (and keep
     // shrinking) their intersected availability from the previous pass.
     for (let entry of entries.keys()) {
       let entryId = nullthrows(assetToBundleRootNodeId.get(entry));
+      if (setWorkCuts) {
+        let previous = ancestorAssets[entryId];
+        if (previous == null || !previous.empty()) {
+          availabilityChanged = true;
+        }
+      }
       ancestorAssets[entryId] = new BitSet(assets.length);
     }
 
@@ -853,7 +866,9 @@ export function createIdealGraph(
         nodeId,
         ALL_EDGE_TYPES,
       );
-      let parallelAvailability = new BitSet(assets.length);
+      let parallelAvailability: BitSet | null = setWorkCuts
+        ? null
+        : new BitSet(assets.length);
 
       for (let childId of children) {
         let assetId = nullthrows(bundleRootGraph.getNode(childId));
@@ -874,30 +889,53 @@ export function createIdealGraph(
         // availability. this ensures no matter which bundleGroup loads a particular bundle,
         // it will only assume availability of assets it has under any circumstance
         const childAvailableAssets = ancestorAssets[childId];
-        let currentChildAvailable = isParallel
-          ? BitSet.union(parallelAvailability, available)
-          : available;
-        if (childAvailableAssets != null) {
-          childAvailableAssets.intersect(currentChildAvailable);
+        if (setWorkCuts) {
+          let currentChildAvailable = available;
+          if (isParallel) {
+            parallelAvailability ??= new BitSet(assets.length);
+            currentChildAvailable = BitSet.union(
+              parallelAvailability,
+              available,
+            );
+            parallelAvailability.union(reachableAssets[childId]);
+            parallelAvailability.add(assetId); //The next sibling should have older sibling available via parallel
+          }
+          if (childAvailableAssets != null) {
+            if (intersectInPlace(childAvailableAssets, currentChildAvailable)) {
+              availabilityChanged = true;
+            }
+          } else {
+            ancestorAssets[childId] = currentChildAvailable.clone();
+            availabilityChanged = true;
+          }
         } else {
-          ancestorAssets[childId] = currentChildAvailable.clone();
-        }
-        if (isParallel) {
-          parallelAvailability.union(reachableAssets[childId]);
-          parallelAvailability.add(assetId); //The next sibling should have older sibling available via parallel
+          let currentChildAvailable = isParallel
+            ? BitSet.union(nullthrows(parallelAvailability), available)
+            : available;
+          if (childAvailableAssets != null) {
+            childAvailableAssets.intersect(currentChildAvailable);
+          } else {
+            ancestorAssets[childId] = currentChildAvailable.clone();
+          }
+          if (isParallel) {
+            nullthrows(parallelAvailability).union(reachableAssets[childId]);
+            nullthrows(parallelAvailability).add(assetId); //The next sibling should have older sibling available via parallel
+          }
         }
       }
     }
 
-    // Propagate changes from back edges before consuming the availability sets.
-    availabilityChanged = false;
-    for (let i = 0; i < ancestorAssets.length; i++) {
-      let previous = previousAncestorAssets[i];
-      let current = ancestorAssets[i];
-      if (previous == null && current == null) continue;
-      if (previous == null || current == null || !previous.equals(current)) {
-        availabilityChanged = true;
-        break;
+    if (previousAncestorAssets != null) {
+      // Propagate changes from back edges before consuming the availability sets.
+      availabilityChanged = false;
+      for (let i = 0; i < ancestorAssets.length; i++) {
+        let previous = previousAncestorAssets[i];
+        let current = ancestorAssets[i];
+        if (previous == null && current == null) continue;
+        if (previous == null || current == null || !previous.equals(current)) {
+          availabilityChanged = true;
+          break;
+        }
       }
     }
   }
@@ -963,7 +1001,9 @@ export function createIdealGraph(
   // This creates a maximally code split bundle graph with no duplication.
   let reachable = new BitSet(assets.length);
   let reachableNonEntries = new BitSet(assets.length);
-  let reachableIntersection = new BitSet(assets.length);
+  let reuseIntersectionScratch: BitSet | null = setWorkCuts
+    ? null
+    : new BitSet(assets.length);
   for (let i = 0; i < assets.length; i++) {
     let asset: Asset = assets[i];
     let manualSharedObject:
@@ -1081,7 +1121,69 @@ export function createIdealGraph(
     // a bundle represents the exact set of assets a set of bundles would share
 
     // if a bundle b is a subgraph of another bundle f, reuse it, drawing an edge between the two
-    if (config.disableSharedBundles === false) {
+    if (config.disableSharedBundles === false && setWorkCuts) {
+      let nonEntryIds: Array<number> = [];
+      reachableNonEntries.forEach((id) => {
+        nonEntryIds.push(id);
+      });
+      for (let candidateId of nonEntryIds) {
+        let candidateSourceBundleRoot = assets[candidateId];
+        let candidateSourceBundleId = nullthrows(
+          bundleRoots.get(candidateSourceBundleRoot),
+        )[0];
+        if (candidateSourceBundleRoot.env.isIsolated()) {
+          continue;
+        }
+        let reuseableBundleId = bundles.get(asset.id);
+        if (reuseableBundleId != null) {
+          reachable.delete(candidateId);
+          bundleGraph.addEdge(candidateSourceBundleId, reuseableBundleId);
+
+          let reusableBundle = bundleGraph.getNode(reuseableBundleId);
+          invariant(reusableBundle !== 'root' && reusableBundle != null);
+          reusableBundle.sourceBundles.add(candidateSourceBundleId);
+        } else {
+          // Asset is not a bundleRoot, but if its ancestor bundle (in the asset's reachable) can be
+          // reused as a subgraph of another bundleRoot in its reachable, reuse it
+          let candidateReachable =
+            reachableAssets[
+              nullthrows(assetToBundleRootNodeId.get(candidateSourceBundleRoot))
+            ];
+
+          if (!shouldScanReuseCandidates(nonEntryIds, reachableNonEntries)) {
+            reuseIntersectionScratch ??= new BitSet(assets.length);
+          }
+          forEachSharedId(
+            nonEntryIds,
+            reachableNonEntries,
+            candidateReachable,
+            reuseIntersectionScratch,
+            (otherCandidateId) => {
+              // In the case of a circular dependency, you may end up with two
+              // reusable bundles that each delete the other, leaving no reusable
+              // bundles actually reachable. This check is to avoid assigning the
+              // asset to a reusable bundle that has already been marked unreachable.
+              if (!reachable.has(otherCandidateId)) return;
+
+              let otherReuseCandidate = assets[otherCandidateId];
+              if (candidateSourceBundleRoot === otherReuseCandidate) return;
+              let reusableBundleId = nullthrows(
+                bundles.get(otherReuseCandidate.id),
+              );
+              reachable.delete(candidateId);
+              bundleGraph.addEdge(
+                nullthrows(bundles.get(candidateSourceBundleRoot.id)),
+                reusableBundleId,
+              );
+              let reusableBundle = bundleGraph.getNode(reusableBundleId);
+              invariant(reusableBundle !== 'root' && reusableBundle != null);
+              reusableBundle.sourceBundles.add(candidateSourceBundleId);
+            },
+          );
+        }
+      }
+    } else if (config.disableSharedBundles === false) {
+      let reachableIntersection = nullthrows(reuseIntersectionScratch);
       reachableNonEntries.forEach((candidateId) => {
         let candidateSourceBundleRoot = assets[candidateId];
         let candidateSourceBundleId = nullthrows(
@@ -2150,4 +2252,54 @@ function createBundle(opts: {
     type: opts.type ?? asset.type,
     uniqueKey: opts.uniqueKey,
   };
+}
+
+// Testing each id against a set costs one lookup per id. Intersecting two sets
+// costs a pass over every word. The lookups are cheaper while there are fewer
+// ids than words.
+export function shouldScanReuseCandidates(
+  ids: Array<number>,
+  idSet: BitSet,
+): boolean {
+  return ids.length <= idSet.bits.length;
+}
+
+// Calls `fn`, in ascending order, with each id that is in both `idSet` and
+// `other`. `ids` holds the ids of `idSet` in ascending order. `scratch` is
+// needed when shouldScanReuseCandidates is false, and is overwritten.
+export function forEachSharedId(
+  ids: Array<number>,
+  idSet: BitSet,
+  other: BitSet,
+  scratch: BitSet | null,
+  fn: (id: number) => void,
+) {
+  if (shouldScanReuseCandidates(ids, idSet)) {
+    for (let id of ids) {
+      if (other.has(id)) {
+        fn(id);
+      }
+    }
+    return;
+  }
+
+  let intersection = nullthrows(scratch);
+  intersection.bits.set(idSet.bits);
+  intersection.intersect(other);
+  intersection.forEach(fn);
+}
+
+// Intersects `target` with `other` in place. Returns whether any bit was removed.
+function intersectInPlace(target: BitSet, other: BitSet): boolean {
+  let a = target.bits;
+  let b = other.bits;
+  let changed = false;
+  for (let i = 0; i < a.length; i++) {
+    let next = (a[i] & b[i]) >>> 0;
+    if (next !== a[i]) {
+      a[i] = next;
+      changed = true;
+    }
+  }
+  return changed;
 }
