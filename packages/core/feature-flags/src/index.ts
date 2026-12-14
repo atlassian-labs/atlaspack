@@ -481,6 +481,16 @@ export const DEFAULT_FEATURE_FLAGS = {
   inlineRequiresConfigCacheKey: false,
 
   /**
+   * Graph traversals (dfs, dfsFast, postOrderDfsFast) keep a free list of
+   * visited sets, so a traversal nested inside another traversal of the same
+   * graph reuses a set instead of allocating a new one each time.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-08
+   */
+  graphReuseVisitedSets: false,
+
+  /**
    * Write single-chunk bundles as slices in replaceStream and stop copying chunks in TapStream.
    *
    * @author Prageeth Silva <psilva2@atlassian.com>

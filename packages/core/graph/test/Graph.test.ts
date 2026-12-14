@@ -1,6 +1,7 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import type {TraversalActions} from '@atlaspack/types-internal';
+import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
 
 import Graph from '../src/Graph';
 import {toNodeId, NodeId} from '../src/types';
@@ -642,4 +643,283 @@ describe('Graph', () => {
       assert.deepEqual(order, [c, b]);
     });
   });
+
+  for (const graphReuseVisitedSets of [false, true]) {
+    describe(`nested traversals (graphReuseVisitedSets: ${String(
+      graphReuseVisitedSets,
+    )})`, () => {
+      beforeEach(() => {
+        setFeatureFlags({...DEFAULT_FEATURE_FLAGS, graphReuseVisitedSets});
+      });
+
+      afterEach(() => {
+        setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+      });
+
+      it('reads the flag', () => {
+        const graph = new Graph<string>();
+        graph.setRootNodeId(graph.addNode('a'));
+        graph.traverse(() => {});
+        assert.equal(graph._visitedPool != null, graphReuseVisitedSets);
+        assert.equal(graph._visited != null, !graphReuseVisitedSets);
+      });
+
+      // Deterministic PRNG so failures are reproducible.
+      function makeRandom(seed: number): () => number {
+        let state = seed >>> 0;
+        return () => {
+          state = (state + 0x6d2b79f5) >>> 0;
+          let t = state;
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function makeRandomGraph(random: () => number): Graph<string, 1 | 2> {
+        const graph = new Graph<string, 1 | 2>();
+        const count = 2 + Math.floor(random() * 40);
+        for (let i = 0; i < count; i++) {
+          graph.addNode(String(i));
+        }
+        const edges = Math.floor(random() * count * 3);
+        for (let i = 0; i < edges; i++) {
+          const from = toNodeId(Math.floor(random() * count));
+          const to = toNodeId(Math.floor(random() * count));
+          const type = random() < 0.7 ? 1 : 2;
+          if (!graph.hasEdge(from, to, type)) {
+            graph.addEdge(from, to, type);
+          }
+        }
+        // Removed nodes leave holes that every traversal must skip.
+        if (count > 4 && random() < 0.5) {
+          graph.removeNode(toNodeId(count - 1), false);
+        }
+        graph.setRootNodeId(toNodeId(0));
+        return graph;
+      }
+
+      type Kind =
+        | 'dfs'
+        | 'dfsExit'
+        | 'dfsFast'
+        | 'postOrderDfsFast'
+        | 'traverseAncestors';
+      const KINDS: Array<Kind> = [
+        'dfs',
+        'dfsExit',
+        'dfsFast',
+        'postOrderDfsFast',
+        'traverseAncestors',
+      ];
+
+      type Plan = {
+        kind: Kind;
+        start: NodeId;
+        // Visit index -> action taken at that visit.
+        stopAt: number;
+        skipAt: number;
+        // Visit index -> nested traversal started from inside that visit.
+        nested: Map<number, Plan>;
+      };
+
+      function makePlan(
+        graph: Graph<string, 1 | 2>,
+        random: () => number,
+        depth: number,
+      ): Plan {
+        const ids = graph.nodes
+          .map((node, id) => (node == null ? -1 : id))
+          .filter((id) => id >= 0);
+        const kind = KINDS[Math.floor(random() * KINDS.length)];
+        const nested = new Map();
+        if (depth > 0) {
+          for (let i = 0; i < 6; i++) {
+            if (random() < 0.5) {
+              nested.set(
+                Math.floor(random() * 10),
+                makePlan(graph, random, depth - 1),
+              );
+            }
+          }
+        }
+        return {
+          kind,
+          start: toNodeId(ids[Math.floor(random() * ids.length)]),
+          stopAt: random() < 0.3 ? Math.floor(random() * 10) : -1,
+          // skipChildren is not allowed in a post-order traversal.
+          skipAt:
+            kind !== 'postOrderDfsFast' && random() < 0.3
+              ? Math.floor(random() * 10)
+              : -1,
+          nested,
+        };
+      }
+
+      // Runs `plan` and returns the visit log of this traversal only. When
+      // `runNested` is true the nested plans run inside the visitor and their logs
+      // are collected into `nestedLogs`.
+      function run(
+        graph: Graph<string, 1 | 2>,
+        plan: Plan,
+        runNested: boolean,
+        nestedLogs: Array<Array<unknown>>,
+      ): Array<unknown> {
+        const log: Array<unknown> = [];
+        let index = 0;
+        const enter = (
+          nodeId: NodeId,
+          context: unknown,
+          actions: TraversalActions,
+        ) => {
+          const i = index++;
+          log.push(['enter', nodeId, context]);
+          const child = plan.nested.get(i);
+          if (runNested && child) {
+            nestedLogs.push(run(graph, child, true, nestedLogs));
+          }
+          if (i === plan.skipAt) actions.skipChildren();
+          if (i === plan.stopAt) actions.stop();
+          return `ctx-${nodeId}`;
+        };
+
+        let result;
+        switch (plan.kind) {
+          case 'dfs':
+            result = graph.dfs({
+              visit: enter,
+              startNodeId: plan.start,
+              getChildren: (nodeId) => graph.getNodeIdsConnectedFrom(nodeId, 1),
+            });
+            break;
+          case 'dfsExit':
+            result = graph.dfs({
+              visit: {
+                enter,
+                exit: (nodeId: NodeId, context: unknown) => {
+                  log.push(['exit', nodeId, context]);
+                },
+              },
+              startNodeId: plan.start,
+              getChildren: (nodeId) =>
+                graph.getNodeIdsConnectedFrom(nodeId, [1, 2]),
+            });
+            break;
+          case 'dfsFast':
+            result = graph.dfsFast(enter, plan.start);
+            break;
+          case 'postOrderDfsFast':
+            graph.postOrderDfsFast(enter, plan.start);
+            break;
+          case 'traverseAncestors':
+            result = graph.traverseAncestors(plan.start, enter, 1);
+            break;
+        }
+        log.push(['result', result]);
+        return log;
+      }
+
+      // Logs of every traversal in `plan`, each run on its own, in the order a
+      // nested run reports them: a nested traversal when it finishes, the
+      // outermost last.
+      function runStandalone(
+        graph: Graph<string, 1 | 2>,
+        plan: Plan,
+        out: Array<Array<unknown>>,
+      ) {
+        const log = run(graph, {...plan, nested: new Map()}, false, []);
+        const enters = log.filter(
+          (entry) => (entry as Array<unknown>)[0] === 'enter',
+        ).length;
+        for (let i = 0; i < enters; i++) {
+          const child = plan.nested.get(i);
+          if (child) runStandalone(graph, child, out);
+        }
+        out.push(log);
+      }
+
+      it('visit order of each traversal does not depend on nesting', () => {
+        let nestedRuns = 0;
+        for (let seed = 1; seed <= 500; seed++) {
+          const random = makeRandom(seed);
+          const graph = makeRandomGraph(random);
+          const plan = makePlan(graph, random, 3);
+
+          const expected: Array<Array<unknown>> = [];
+          runStandalone(graph, plan, expected);
+
+          const actual: Array<Array<unknown>> = [];
+          actual.push(run(graph, plan, true, actual));
+          nestedRuns += actual.length - 1;
+
+          assert.deepEqual(actual, expected, `seed ${seed}`);
+        }
+        // The random plans must actually exercise nesting.
+        assert(nestedRuns > 500, `only ${nestedRuns} nested traversals ran`);
+      });
+
+      it('gives a nested traversal a cleared set', () => {
+        const graph = new Graph<string>();
+        const a = graph.addNode('a');
+        const b = graph.addNode('b');
+        const c = graph.addNode('c');
+        graph.addEdge(a, b);
+        graph.addEdge(b, c);
+        graph.setRootNodeId(a);
+
+        // Leave a populated set in the pool, then nest twice.
+        graph.traverse(() => {});
+        const inner: Array<NodeId> = [];
+        graph.traverse((nodeId: NodeId) => {
+          if (nodeId === c) {
+            graph.traverse((n: NodeId) => {
+              inner.push(n);
+            }, a);
+          }
+        });
+        assert.deepEqual(inner, [a, b, c]);
+      });
+
+      it('uses a larger set after the graph grows', () => {
+        const graph = new Graph<string>();
+        let prev = graph.addNode('0');
+        graph.setRootNodeId(prev);
+        graph.traverse(() => {});
+        for (let i = 1; i < 100; i++) {
+          const next = graph.addNode(String(i));
+          graph.addEdge(prev, next);
+          prev = next;
+        }
+
+        const visited: Array<NodeId> = [];
+        graph.traverse((nodeId: NodeId) => {
+          visited.push(nodeId);
+        });
+        assert.equal(visited.length, 100);
+      });
+
+      it('keeps working after a visitor throws', () => {
+        const graph = new Graph<string>();
+        const a = graph.addNode('a');
+        const b = graph.addNode('b');
+        graph.addEdge(a, b);
+        graph.setRootNodeId(a);
+
+        assert.throws(() => {
+          graph.traverse((nodeId: NodeId) => {
+            graph.traverse(() => {
+              throw new Error('boom');
+            }, nodeId);
+          });
+        }, /boom/);
+
+        const visited: Array<NodeId> = [];
+        graph.traverse((nodeId: NodeId) => {
+          visited.push(nodeId);
+          graph.traverse(() => {}, nodeId);
+        });
+        assert.deepEqual(visited, [a, b]);
+      });
+    });
+  }
 });
