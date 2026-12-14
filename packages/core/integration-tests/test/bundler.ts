@@ -3080,6 +3080,58 @@ describe('bundler', function () {
         await run(b);
       });
 
+      it('should reuse a bundle that is a subgraph of the other bundle roots reaching an asset', async () => {
+        await fsFixture(overlayFS, __dirname)`
+        ideal-graph-reuse
+          index.html:
+            <script type="module" src="./index.js" />
+          index.js:
+            export const openA = () => import('./a');
+            export const openB = () => import('./b');
+            export const openC = () => import('./c');
+          a.js:
+            import {b} from './b';
+            export const a = () => 'a' + b();
+          b.js:
+            import {shared} from './shared';
+            export const b = () => 'b' + shared;
+          c.js:
+            import {b} from './b';
+            import {shared} from './shared';
+            export const c = () => 'c' + b() + shared;
+          shared.js:
+            export const shared = sideEffectNoop('shared');
+          package.json:
+            {
+              "@atlaspack/bundler-default": {
+                "minBundleSize": 0
+              }
+            }
+          yarn.lock: {}
+      `;
+
+        let b = await bundle(
+          path.join(__dirname, 'ideal-graph-reuse/index.html'),
+          {
+            mode: 'production',
+            defaultTargetOptions: {
+              shouldScopeHoist: true,
+              shouldOptimize: false,
+            },
+            inputFS: overlayFS,
+            featureFlags: {idealGraphSetWorkCuts},
+          },
+        );
+
+        assertBundles(b, [
+          {assets: ['index.html']},
+          {assets: ['index.js', 'bundle-manifest.js', 'esm-js-loader.js']},
+          {assets: ['a.js']},
+          {assets: ['b.js', 'shared.js']},
+          {assets: ['c.js']},
+        ]);
+      });
+
       // Generated module graphs with constants, shared modules, parallel scripts and
       // async cycles. Each digest pins the whole bundle layout: every bundle's assets
       // and the bundle groups that load it.
