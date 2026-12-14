@@ -638,7 +638,6 @@ export function replaceStream(
   replacements?: HashRefReplacement[],
 ) {
   let boundaryStr = Buffer.alloc(0);
-  let replaced = Buffer.alloc(0);
   let outputLine = 0;
   let outputColumn = 0;
   return new Transform({
@@ -652,29 +651,33 @@ export function replaceStream(
     ) {
       let str = Buffer.concat([boundaryStr, Buffer.from(chunk)]);
       let lastMatchI = 0;
-      if (replaced.length < str.byteLength) {
-        replaced = Buffer.alloc(str.byteLength);
-      } else {
-        // The previous chunk's output is a slice of `replaced` and may still be
-        // queued downstream, so write this chunk into a copy.
-        replaced = Buffer.from(replaced);
-      }
+      // Emitted output is a slice of this buffer and may still be queued
+      // downstream, so every chunk gets its own.
+      let replaced = Buffer.allocUnsafe(str.byteLength);
       let replacedLength = 0;
 
       while (lastMatchI < str.byteLength) {
         let matchI = str.indexOf(HASH_REF_PREFIX, lastMatchI);
-        if (matchI === -1) {
+        let matchEnd = matchI + HASH_REF_PLACEHOLDER_LEN;
+        let isCutOff = matchI === -1 || matchEnd > str.byteLength;
+        let nameHash = isCutOff
+          ? undefined
+          : hashRefToNameHash.get(str.subarray(matchI, matchEnd).toString());
+        if (isCutOff) {
+          // No reference, or one cut off by the end of the chunk, which stays
+          // in the boundary until the rest arrives.
           replaced.set(
             str.subarray(lastMatchI, str.byteLength),
             replacedLength,
           );
           replacedLength += str.byteLength - lastMatchI;
           break;
+        } else if (nameHash == null) {
+          replaced.set(str.subarray(lastMatchI, matchEnd), replacedLength);
+          replacedLength += matchEnd - lastMatchI;
+          lastMatchI = matchEnd;
         } else {
-          let match = str
-            .subarray(matchI, matchI + HASH_REF_PREFIX_LEN + HASH_REF_HASH_LEN)
-            .toString();
-          let replacement = Buffer.from(hashRefToNameHash.get(match) ?? match);
+          let replacement = Buffer.from(nameHash);
           // Copy pre-match content FIRST so position calculation includes it
           replaced.set(str.subarray(lastMatchI, matchI), replacedLength);
           replacedLength += matchI - lastMatchI;
@@ -693,11 +696,12 @@ export function replaceStream(
           }
           replaced.set(replacement, replacedLength);
           replacedLength += replacement.byteLength;
-          lastMatchI = matchI + HASH_REF_PREFIX_LEN + HASH_REF_HASH_LEN;
+          lastMatchI = matchEnd;
         }
       }
 
-      const pushLen = replacedLength - BOUNDARY_LENGTH;
+      // A chunk shorter than the boundary is held back whole.
+      const pushLen = Math.max(0, replacedLength - BOUNDARY_LENGTH);
       const pushed = advanceLineColumn(
         outputLine,
         outputColumn,
@@ -706,10 +710,7 @@ export function replaceStream(
       outputLine = pushed.line;
       outputColumn = pushed.column;
 
-      boundaryStr = replaced.subarray(
-        replacedLength - BOUNDARY_LENGTH,
-        replacedLength,
-      );
+      boundaryStr = replaced.subarray(pushLen, replacedLength);
       let strUpToBoundary = replaced.subarray(0, pushLen);
       cb(null, strUpToBoundary);
     },

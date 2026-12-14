@@ -669,13 +669,70 @@ describe('replaceStream', () => {
   it('replaces references split across chunks', async () => {
     const text = `${'x'.repeat(200)}${ref(1)}yy${ref(2)}${ref(50)}${'z'.repeat(200)}${ref(3)}${'w'.repeat(200)}\n`;
     const input = Buffer.from(text);
-    for (let offset = 150; offset < input.length - 150; offset++) {
+    for (let offset = 1; offset < input.length; offset++) {
       const output = await runWithDelayedSink(
         replaceStream(map),
         [input.subarray(0, offset), input.subarray(offset)],
         0,
       );
       assert.strictEqual(output.toString(), replaceAll(text), `at ${offset}`);
+    }
+  });
+
+  it('replaces references in chunks shorter than a reference', async () => {
+    const text = `0123456789${ref(1)}ab${ref(2)}${ref(50)}${'z'.repeat(90)}${ref(3)}\n`;
+    const input = Buffer.from(text);
+    for (const size of [1, 7, 20, 39, 40, 41]) {
+      const chunks: Array<Buffer> = [];
+      for (let i = 0; i < input.length; i += size) {
+        chunks.push(input.subarray(i, i + size));
+      }
+      const replacements: HashRefReplacement[] = [];
+      const output = await runWithDelayedSink(
+        replaceStream(map, replacements),
+        chunks,
+        0,
+      );
+      assert.strictEqual(output.toString(), replaceAll(text), `size ${size}`);
+      assert.deepStrictEqual(
+        replacements.filter((r) => r.newLength !== r.originalLength),
+        [
+          {line: 0, column: 10, originalLength: 25, newLength: 8},
+          {line: 0, column: 20, originalLength: 25, newLength: 8},
+          {line: 0, column: 143, originalLength: 25, newLength: 8},
+        ],
+        `size ${size}`,
+      );
+    }
+  });
+
+  it('sizes each output buffer to its chunk', async () => {
+    const transform = replaceStream(map);
+    const emitted: Array<Buffer> = [];
+    transform.on('data', (chunk: Buffer) => emitted.push(chunk));
+    const done = new Promise<void>((resolve, reject) => {
+      transform.on('end', () => resolve());
+      transform.on('error', reject);
+    });
+    const parts = [
+      `${'a'.repeat(1024 * 1024)}${ref(1)}`,
+      ...Array.from({length: 64}, (_, i) => `${'b'.repeat(999)}${ref(i % 8)}`),
+    ];
+    for (const part of parts) {
+      transform.write(Buffer.from(part));
+    }
+    transform.end();
+    await done;
+
+    assert.strictEqual(
+      Buffer.concat(emitted).toString(),
+      replaceAll(parts.join('')),
+    );
+    for (const chunk of emitted.slice(1)) {
+      assert.ok(
+        chunk.buffer.byteLength <= Buffer.poolSize,
+        `${chunk.length} byte chunk is backed by ${chunk.buffer.byteLength} bytes`,
+      );
     }
   });
 });
