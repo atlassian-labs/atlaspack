@@ -617,14 +617,13 @@ for (const writeZeroCopy of [false, true]) {
     const PLACEHOLDER_LEN = 25;
     const BOUNDARY_LENGTH = 40;
 
-    // The per-chunk algorithm replaceStream used before single-chunk streams were
-    // written as slices. Every input must give the same bytes as this reference.
+    // The per-chunk algorithm replaceStream uses for streams of several chunks.
+    // Every input must give the same bytes as this reference.
     function referenceReplaceStream(
       hashRefToNameHash: Map<string, string>,
       replacements?: HashRefReplacement[],
     ): Transform {
       let boundaryStr = Buffer.alloc(0);
-      let replaced = Buffer.alloc(0);
       let outputLine = 0;
       let outputColumn = 0;
       const advance = (line: number, column: number, buf: Buffer) => {
@@ -642,23 +641,26 @@ for (const writeZeroCopy of [false, true]) {
         transform(chunk: Buffer, encoding: string, cb: any) {
           let str = Buffer.concat([boundaryStr, Buffer.from(chunk)]);
           let lastMatchI = 0;
-          if (replaced.length < str.byteLength) {
-            replaced = Buffer.alloc(str.byteLength);
-          }
+          let replaced = Buffer.alloc(str.byteLength);
           let replacedLength = 0;
           while (lastMatchI < str.byteLength) {
             let matchI = str.indexOf(PREFIX, lastMatchI);
-            if (matchI === -1) {
+            let matchEnd = matchI + PLACEHOLDER_LEN;
+            if (matchI === -1 || matchEnd > str.byteLength) {
               replaced.set(str.subarray(lastMatchI), replacedLength);
               replacedLength += str.byteLength - lastMatchI;
               break;
             }
-            let match = str
-              .subarray(matchI, matchI + PLACEHOLDER_LEN)
-              .toString();
-            let replacement = Buffer.from(
-              hashRefToNameHash.get(match) ?? match,
+            let nameHash = hashRefToNameHash.get(
+              str.subarray(matchI, matchEnd).toString(),
             );
+            if (nameHash == null) {
+              replaced.set(str.subarray(lastMatchI, matchEnd), replacedLength);
+              replacedLength += matchEnd - lastMatchI;
+              lastMatchI = matchEnd;
+              continue;
+            }
+            let replacement = Buffer.from(nameHash);
             replaced.set(str.subarray(lastMatchI, matchI), replacedLength);
             replacedLength += matchI - lastMatchI;
             if (replacements) {
@@ -676,9 +678,9 @@ for (const writeZeroCopy of [false, true]) {
             }
             replaced.set(replacement, replacedLength);
             replacedLength += replacement.byteLength;
-            lastMatchI = matchI + PLACEHOLDER_LEN;
+            lastMatchI = matchEnd;
           }
-          const pushLen = replacedLength - BOUNDARY_LENGTH;
+          const pushLen = Math.max(0, replacedLength - BOUNDARY_LENGTH);
           const pushed = advance(
             outputLine,
             outputColumn,
@@ -686,10 +688,7 @@ for (const writeZeroCopy of [false, true]) {
           );
           outputLine = pushed.line;
           outputColumn = pushed.column;
-          boundaryStr = replaced.subarray(
-            replacedLength - BOUNDARY_LENGTH,
-            replacedLength,
-          );
+          boundaryStr = replaced.subarray(pushLen, replacedLength);
           cb(null, replaced.subarray(0, pushLen));
         },
         flush(cb: any) {
@@ -890,17 +889,77 @@ for (const writeZeroCopy of [false, true]) {
       assert.deepStrictEqual(output, twoChunkOutput);
     });
 
-    if (writeZeroCopy) {
-      it('does not change a chunk after emitting it', async () => {
-        const output = await runWithDelayedSink(
-          replaceStream(map),
-          twoChunkInput(),
-          5,
-          0,
+    const replaceAll = (text: string) =>
+      text.replace(/HASH_REF_\w{16}/g, (match) => map.get(match) ?? match);
+
+    it('does not change a chunk after emitting it', async () => {
+      const parts = [
+        `${'a'.repeat(300)}${ref(1)}${'b'.repeat(300)}`,
+        `${'c'.repeat(300)}${ref(2)}${'d'.repeat(300)}`,
+        `${'e'.repeat(300)}${ref(3)}${'f'.repeat(300)}`,
+        `${'g'.repeat(100)}${ref(4)}${'h'.repeat(100)}`,
+      ];
+      const output = await runWithDelayedSink(
+        replaceStream(map),
+        parts.map((part) => Buffer.from(part)),
+        5,
+        0,
+      );
+      assert.strictEqual(output.toString(), replaceAll(parts.join('')));
+    });
+
+    it('replaces references split across chunks', async () => {
+      const text = `${'x'.repeat(200)}${ref(1)}yy${ref(2)}${ref(50)}${'z'.repeat(200)}${ref(3)}${'w'.repeat(200)}\n`;
+      const input = Buffer.from(text);
+      for (let offset = 1; offset < input.length; offset++) {
+        const {output} = await run(replaceStream(map), split(input, [offset]));
+        assert.strictEqual(output.toString(), replaceAll(text), `at ${offset}`);
+      }
+    });
+
+    it('replaces references in chunks shorter than a reference', async () => {
+      const text = `0123456789${ref(1)}ab${ref(2)}${ref(50)}${'z'.repeat(90)}${ref(3)}\n`;
+      const input = Buffer.from(text);
+      for (const size of [1, 7, 20, 39, 40, 41]) {
+        const chunks: Array<Buffer> = [];
+        for (let i = 0; i < input.length; i += size) {
+          chunks.push(input.subarray(i, i + size));
+        }
+        const replacements: HashRefReplacement[] = [];
+        const {output} = await run(replaceStream(map, replacements), chunks);
+        assert.strictEqual(output.toString(), replaceAll(text), `size ${size}`);
+        assert.deepStrictEqual(
+          replacements,
+          [
+            {line: 0, column: 10, originalLength: 25, newLength: 8},
+            {line: 0, column: 20, originalLength: 25, newLength: 8},
+            {line: 0, column: 143, originalLength: 25, newLength: 8},
+          ],
+          `size ${size}`,
         );
-        assert.deepStrictEqual(output, twoChunkOutput);
-      });
-    }
+      }
+    });
+
+    it('sizes each output buffer to its chunk', async () => {
+      const parts = [
+        `${'a'.repeat(1024 * 1024)}${ref(1)}`,
+        ...Array.from(
+          {length: 64},
+          (_, i) => `${'b'.repeat(999)}${ref(i % 8)}`,
+        ),
+      ];
+      const {output, pieces} = await run(
+        replaceStream(map),
+        parts.map((part) => Buffer.from(part)),
+      );
+      assert.strictEqual(output.toString(), replaceAll(parts.join('')));
+      for (const piece of pieces.slice(1)) {
+        assert.ok(
+          piece.buffer.byteLength <= Buffer.poolSize,
+          `${piece.length} byte chunk is backed by ${piece.buffer.byteLength} bytes`,
+        );
+      }
+    });
 
     it('matches the reference for an output that is longer than its input', async () => {
       const longMap = new Map([[ref(1), 'a-replacement-longer-than-the-ref']]);
