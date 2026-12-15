@@ -1,5 +1,33 @@
 # @atlaspack/core
 
+## 2.39.4
+
+### Patch Changes
+
+- [#1184](https://github.com/atlassian-labs/atlaspack/pull/1184) [`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5) Thanks [@prageeth](https://github.com/prageeth)! - Compute bundle content hashes by walking the adjacency list directly instead of through `traverseAssets`, which allocated for every visited node. Hashes are unchanged. Behind the `bundleGraphHashFast` feature flag, off by default.
+
+- [#1180](https://github.com/atlassian-labs/atlaspack/pull/1180) [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505) Thanks [@prageeth](https://github.com/prageeth)! - Pop symbol propagation worklists through a live Set iterator instead of creating a new iterator per pop, which was quadratic on large graphs. The visit order is unchanged. The change is behind the `symbolPropagationLiveSetPop` feature flag, off by default.
+
+- [#1203](https://github.com/atlassian-labs/atlaspack/pull/1203) [`2bd29ee`](https://github.com/atlassian-labs/atlaspack/commit/2bd29ee9f580448ab20e2f55620232ca5b199aaf) Thanks [@prageeth](https://github.com/prageeth)! - Fix bundles written from a multi-chunk stream sometimes containing bytes from a later chunk. `replaceStream` reused one buffer for every chunk, so a chunk still queued for writing could be overwritten by the next one. It also left a hash reference unreplaced, and recorded wrong source map offsets, when the reference was split by a chunk shorter than itself. Single-chunk bundles are unaffected.
+
+- [#1183](https://github.com/atlassian-labs/atlaspack/pull/1183) [`78541c2`](https://github.com/atlassian-labs/atlaspack/commit/78541c2c6b431e9079dc45453be336b8c2d2c47e) Thanks [@prageeth](https://github.com/prageeth)! - Write single-chunk bundles without copying in `replaceStream`, skip line and column tracking when no source map replacements are requested, and stop copying Buffer chunks in `TapStream`. Written bytes are unchanged. The change is behind the `writeZeroCopy` feature flag, off by default.
+
+- Updated dependencies [[`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5), [`66af2c5`](https://github.com/atlassian-labs/atlaspack/commit/66af2c51388e884aab7f393bf7ea36a8a7042170), [`4037a5b`](https://github.com/atlassian-labs/atlaspack/commit/4037a5b97bba49e0659289fc39bbd829d553d8ac), [`5ddeefd`](https://github.com/atlassian-labs/atlaspack/commit/5ddeefd853a13647b7c7f7c72caad35a797ac115), [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505), [`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39), [`2f03c9d`](https://github.com/atlassian-labs/atlaspack/commit/2f03c9d0de522fef6c32c7696669eeabeb528fa6), [`78541c2`](https://github.com/atlassian-labs/atlaspack/commit/78541c2c6b431e9079dc45453be336b8c2d2c47e)]:
+  - @atlaspack/feature-flags@2.31.5
+  - @atlaspack/graph@3.6.29
+  - @atlaspack/rust@4.0.2
+  - @atlaspack/source-map@3.3.11
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/build-cache@2.13.19
+  - @atlaspack/cache@3.2.62
+  - @atlaspack/fs@2.15.62
+  - @atlaspack/logger@2.14.59
+  - @atlaspack/package-manager@2.14.67
+  - @atlaspack/profiler@2.15.28
+  - @atlaspack/workers@2.14.67
+  - @atlaspack/plugin@2.14.67
+  - @atlaspack/types@2.15.57
+
 ## 2.39.3
 
 ### Patch Changes

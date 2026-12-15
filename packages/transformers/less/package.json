@@ -1,6 +1,6 @@
 {
   "name": "@atlaspack/transformer-less",
-  "version": "2.15.27",
+  "version": "2.15.28",
   "license": "(MIT OR Apache-2.0)",
   "publishConfig": {
     "access": "public",
@@ -17,9 +17,9 @@
     "node": ">= 16.0.0"
   },
   "dependencies": {
-    "@atlaspack/types-internal": "2.25.8",
-    "@atlaspack/plugin": "2.14.66",
-    "@atlaspack/source-map": "3.3.10",
+    "@atlaspack/types-internal": "2.25.9",
+    "@atlaspack/plugin": "2.14.67",
+    "@atlaspack/source-map": "3.3.11",
     "less": "^4.1.1"
   },
   "type": "commonjs",

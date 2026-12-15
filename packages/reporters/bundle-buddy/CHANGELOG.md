@@ -1,5 +1,13 @@
 # @atlaspack/reporter-bundle-buddy
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/types-internal@2.25.9
+  - @atlaspack/plugin@2.14.67
+
 ## 2.14.66
 
 ### Patch Changes

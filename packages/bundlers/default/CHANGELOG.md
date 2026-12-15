@@ -1,5 +1,23 @@
 # @atlaspack/bundler-default
 
+## 3.4.39
+
+### Patch Changes
+
+- [#1187](https://github.com/atlassian-labs/atlaspack/pull/1187) [`c618e90`](https://github.com/atlassian-labs/atlaspack/commit/c618e902b088e0429c4ed80d4de0fff18d2a92d4) Thanks [@prageeth](https://github.com/prageeth)! - Track whether an availability pass in `createIdealGraph` changed any set while intersecting, instead of cloning every availability set before the pass and comparing them after it, behind the `idealGraphSetWorkCuts` feature flag (off by default). The ideal graph is unchanged.
+
+- [#1185](https://github.com/atlassian-labs/atlaspack/pull/1185) [`4037a5b`](https://github.com/atlassian-labs/atlaspack/commit/4037a5b97bba49e0659289fc39bbd829d553d8ac) Thanks [@prageeth](https://github.com/prageeth)! - Record an inline constant module's parents once in `createIdealGraph` instead of on every bundle root that reaches it, behind the new `idealGraphSetWorkCuts` feature flag (off by default). The ideal graph is unchanged.
+
+- [#1186](https://github.com/atlassian-labs/atlaspack/pull/1186) [`ed9fa43`](https://github.com/atlassian-labs/atlaspack/commit/ed9fa432ce979e416e58b230595c4e74e48dca95) Thanks [@prageeth](https://github.com/prageeth)! - Run the bundle reuse check in `createIdealGraph` over the ids of the reachable non-entry roots instead of intersecting a set as wide as the asset count for every candidate, behind the `idealGraphSetWorkCuts` feature flag (off by default). The ideal graph is unchanged.
+
+- Updated dependencies [[`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5), [`66af2c5`](https://github.com/atlassian-labs/atlaspack/commit/66af2c51388e884aab7f393bf7ea36a8a7042170), [`4037a5b`](https://github.com/atlassian-labs/atlaspack/commit/4037a5b97bba49e0659289fc39bbd829d553d8ac), [`5ddeefd`](https://github.com/atlassian-labs/atlaspack/commit/5ddeefd853a13647b7c7f7c72caad35a797ac115), [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505), [`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39), [`2f03c9d`](https://github.com/atlassian-labs/atlaspack/commit/2f03c9d0de522fef6c32c7696669eeabeb528fa6), [`78541c2`](https://github.com/atlassian-labs/atlaspack/commit/78541c2c6b431e9079dc45453be336b8c2d2c47e)]:
+  - @atlaspack/feature-flags@2.31.5
+  - @atlaspack/graph@3.6.29
+  - @atlaspack/rust@4.0.2
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/types-internal@2.25.9
+  - @atlaspack/plugin@2.14.67
+
 ## 3.4.38
 
 ### Patch Changes

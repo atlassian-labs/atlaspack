@@ -1,5 +1,13 @@
 # @atlaspack/rust
 
+## 4.0.2
+
+### Patch Changes
+
+- [#1181](https://github.com/atlassian-labs/atlaspack/pull/1181) [`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39) Thanks [@prageeth](https://github.com/prageeth)! - Index source map names and sources with a hash map instead of scanning the vector on every insert, which was quadratic in the number of names per map. Output is unchanged. The index is behind the `sourceMapNameIndex` feature flag, which is off by default.
+
+- [#1192](https://github.com/atlassian-labs/atlaspack/pull/1192) [`2f03c9d`](https://github.com/atlassian-labs/atlaspack/commit/2f03c9d0de522fef6c32c7696669eeabeb528fa6) Thanks [@yangzhao3](https://github.com/yangzhao3)! - Fix unused bindings removal deleting declarations that are still referenced. A binding read only in a nested or array destructuring pattern (a default value, computed key or member expression target), or assigned only by a destructuring assignment or a `for...in`/`for...of` head, was removed and left a dangling reference that threw a `ReferenceError` at runtime.
+
 ## 4.0.1
 
 ### Patch Changes

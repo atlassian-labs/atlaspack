@@ -1,5 +1,18 @@
 # @atlaspack/config-webextension
 
+## 20.0.4
+
+### Patch Changes
+
+- Updated dependencies [[`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5), [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505), [`2bd29ee`](https://github.com/atlassian-labs/atlaspack/commit/2bd29ee9f580448ab20e2f55620232ca5b199aaf), [`78541c2`](https://github.com/atlassian-labs/atlaspack/commit/78541c2c6b431e9079dc45453be336b8c2d2c47e)]:
+  - @atlaspack/core@2.39.4
+  - @atlaspack/config-default@20.0.4
+  - @atlaspack/packager-webextension@2.14.67
+  - @atlaspack/runtime-webextension@2.15.24
+  - @atlaspack/transformer-webextension@2.14.67
+  - @atlaspack/types@2.15.57
+  - @atlaspack/transformer-raw@2.14.67
+
 ## 20.0.3
 
 ### Patch Changes

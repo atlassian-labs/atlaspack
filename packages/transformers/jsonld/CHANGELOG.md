@@ -1,5 +1,13 @@
 # @atlaspack/transformer-jsonld
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @atlaspack/plugin@2.14.67
+  - @atlaspack/types@2.15.57
+
 ## 2.14.66
 
 ### Patch Changes

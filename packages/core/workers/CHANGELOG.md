@@ -1,5 +1,16 @@
 # @atlaspack/workers
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies [[`78541c2`](https://github.com/atlassian-labs/atlaspack/commit/78541c2c6b431e9079dc45453be336b8c2d2c47e)]:
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/build-cache@2.13.19
+  - @atlaspack/types-internal@2.25.9
+  - @atlaspack/logger@2.14.59
+  - @atlaspack/profiler@2.15.28
+
 ## 2.14.66
 
 ### Patch Changes

@@ -1,6 +1,6 @@
 {
   "name": "@atlaspack/optimizer-cssnano",
-  "version": "2.15.27",
+  "version": "2.15.28",
   "license": "(MIT OR Apache-2.0)",
   "publishConfig": {
     "access": "public",
@@ -17,8 +17,8 @@
     "node": ">= 16.0.0"
   },
   "dependencies": {
-    "@atlaspack/plugin": "2.14.66",
-    "@atlaspack/source-map": "3.3.10",
+    "@atlaspack/plugin": "2.14.67",
+    "@atlaspack/source-map": "3.3.11",
     "cssnano": "^5.0.15",
     "postcss": "^8.4.5"
   },

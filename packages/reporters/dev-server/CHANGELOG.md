@@ -1,5 +1,14 @@
 # @atlaspack/reporter-dev-server
 
+## 2.14.67
+
+### Patch Changes
+
+- Updated dependencies [[`78541c2`](https://github.com/atlassian-labs/atlaspack/commit/78541c2c6b431e9079dc45453be336b8c2d2c47e)]:
+  - @atlaspack/utils@3.4.9
+  - @atlaspack/plugin@2.14.67
+  - @atlaspack/types@2.15.57
+
 ## 2.14.66
 
 ### Patch Changes
