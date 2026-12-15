@@ -1800,6 +1800,51 @@ describe('sourcemaps', function () {
     );
   });
 
+  it.v2(
+    'preserves generated runtime source content with omitSourcesContentInMemory',
+    async () => {
+      const dir = path.join(__dirname, 'sourcemap-runtime-source-content');
+      await overlayFS.mkdirp(dir);
+      await fsFixture(overlayFS, dir)`
+      index.html:
+        <!doctype html>
+        <script type="module" src="./index.js"></script>
+
+      index.js:
+        import('./lazy').then(({message}) => console.log(message));
+
+      lazy.js:
+        export const message = 'loaded';
+
+      yarn.lock: {}
+    `;
+
+      const graph = await bundle(path.join(dir, 'index.html'), {
+        inputFS: overlayFS,
+        mode: 'production',
+        featureFlags: {omitSourcesContentInMemory: true},
+      });
+      const entry = graph
+        .getBundles()
+        .find(
+          (bundle) =>
+            bundle.getMainEntry()?.filePath === path.join(dir, 'index.js'),
+        );
+      assert(entry);
+      const map: {sources: string[]; sourcesContent: Array<string | null>} =
+        JSON.parse(await outputFS.readFile(`${entry.filePath}.map`, 'utf8'));
+      const runtimeSources = map.sources
+        .map((source, index) => ({source, content: map.sourcesContent[index]}))
+        .filter(({source}) => /(?:^|\/)runtime-[0-9a-f]+\.js$/.test(source));
+      assert(runtimeSources.length > 0);
+      assert(
+        runtimeSources.every(
+          ({content}) => typeof content === 'string' && content.length > 0,
+        ),
+      );
+    },
+  );
+
   it('should produce correct sourcemap for JS importing a CSS module with scope hoisting', async function () {
     const dir = path.join(__dirname, 'sourcemap-css-modules-scope-hoisting');
     await overlayFS.mkdirp(dir);
