@@ -532,8 +532,12 @@ class BundlerRunner {
 
       validateBundles(internalBundleGraph);
 
-      // Pre-compute the hashes for each bundle so they are only computed once and shared between workers.
-      internalBundleGraph.getBundleGraphHash();
+      // Share content hashes with the packaging workers. Runtimes can add bundles.
+      for (const bundle of internalBundleGraph.getBundles({
+        includeInline: true,
+      })) {
+        internalBundleGraph.getContentHash(bundle);
+      }
     }
 
     await dumpGraphToGraphViz(
