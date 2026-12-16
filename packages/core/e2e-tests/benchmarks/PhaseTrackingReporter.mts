@@ -21,6 +21,9 @@ function ensureNativeMemoryStats() {
 interface PhaseTracker {
   name: string;
   startTime: number;
+  lastStartedAt: number;
+  endTime: number;
+  duration: number;
   startMemory: MemorySnapshot;
   memorySnapshots: MemorySnapshot[];
   memoryPeak: MemorySnapshot;
@@ -66,29 +69,29 @@ function updateMemoryPeak(
   return current.rss > peak.rss ? current : peak;
 }
 
+function recordMemory(
+  metrics: BuildMetrics,
+  snapshot: MemorySnapshot = takeMemorySnapshot(),
+) {
+  metrics.memorySnapshots.push(snapshot);
+  metrics.globalMemoryPeak = updateMemoryPeak(
+    snapshot,
+    metrics.globalMemoryPeak,
+  );
+
+  const phase =
+    metrics.currentPhase && metrics.phases.get(metrics.currentPhase);
+  if (phase) {
+    phase.memorySnapshots.push(snapshot);
+    phase.memoryPeak = updateMemoryPeak(snapshot, phase.memoryPeak);
+  }
+}
+
 function startMemoryTracking(metrics: BuildMetrics) {
   if (metrics.memoryInterval) {
     clearInterval(metrics.memoryInterval);
   }
-
-  // High-frequency memory sampling during build
-  metrics.memoryInterval = setInterval(() => {
-    const snapshot = takeMemorySnapshot();
-    metrics.memorySnapshots.push(snapshot);
-    metrics.globalMemoryPeak = updateMemoryPeak(
-      snapshot,
-      metrics.globalMemoryPeak,
-    );
-
-    // Update current phase memory tracking
-    if (metrics.currentPhase) {
-      const phase = metrics.phases.get(metrics.currentPhase);
-      if (phase) {
-        phase.memorySnapshots.push(snapshot);
-        phase.memoryPeak = updateMemoryPeak(snapshot, phase.memoryPeak);
-      }
-    }
-  }, 25); // Sample every 25ms for very high resolution
+  metrics.memoryInterval = setInterval(() => recordMemory(metrics), 25);
 }
 
 function stopMemoryTracking(metrics: BuildMetrics) {
@@ -116,61 +119,65 @@ function initializeBuildMetrics(instanceId: string): BuildMetrics {
 }
 
 function startPhase(metrics: BuildMetrics, phaseName: string) {
-  // Finalize previous phase if exists
-  if (metrics.currentPhase) {
-    finalizePhase(metrics, metrics.currentPhase);
+  if (metrics.currentPhase === phaseName) {
+    return;
   }
 
-  const startTime = performance.now();
-  const startMemory = takeMemorySnapshot();
+  const now = performance.now();
+  closeCurrentPhase(metrics, now);
 
-  const phase: PhaseTracker = {
-    name: phaseName,
-    startTime,
-    startMemory,
-    memorySnapshots: [startMemory],
-    memoryPeak: startMemory,
-  };
-
-  metrics.phases.set(phaseName, phase);
+  let phase = metrics.phases.get(phaseName);
   metrics.currentPhase = phaseName;
+  if (phase) {
+    phase.lastStartedAt = now;
+  } else {
+    const startMemory = takeMemorySnapshot();
+    phase = {
+      name: phaseName,
+      startTime: now,
+      lastStartedAt: now,
+      endTime: now,
+      duration: 0,
+      startMemory,
+      memorySnapshots: [],
+      memoryPeak: startMemory,
+    };
+    metrics.phases.set(phaseName, phase);
+    recordMemory(metrics, startMemory);
+  }
 }
 
-function finalizePhase(metrics: BuildMetrics, phaseName: string) {
-  const phase = metrics.phases.get(phaseName);
-  if (!phase) return;
-
-  // Add final memory snapshot
-  const endMemory = takeMemorySnapshot();
-  phase.memorySnapshots.push(endMemory);
-  phase.memoryPeak = updateMemoryPeak(endMemory, phase.memoryPeak);
+function closeCurrentPhase(metrics: BuildMetrics, now: number) {
+  const phase =
+    metrics.currentPhase && metrics.phases.get(metrics.currentPhase);
+  if (phase) {
+    phase.endTime = now;
+    phase.duration += now - phase.lastStartedAt;
+  }
 }
 
 function finalizeBuildMetrics(instanceId: string) {
   const metrics = buildMetrics.get(instanceId);
   if (!metrics) return;
 
-  // Finalize current phase
-  if (metrics.currentPhase) {
-    finalizePhase(metrics, metrics.currentPhase);
-  }
-
+  const now = performance.now();
+  closeCurrentPhase(metrics, now);
+  recordMemory(metrics);
   stopMemoryTracking(metrics);
 
   // Convert to serializable format and store globally
   const serializedPhases: PhaseMetrics[] = Array.from(
     metrics.phases.entries(),
   ).map(([name, phase]) => {
-    const endTime = performance.now();
     const endMemory =
       phase.memorySnapshots[phase.memorySnapshots.length - 1] ||
       phase.startMemory;
 
     return {
       name,
-      duration: endTime - phase.startTime,
+      duration: phase.duration,
       startTime: phase.startTime,
-      endTime,
+      endTime: phase.endTime,
       startMemory: phase.startMemory,
       endMemory,
       memoryPeak: phase.memoryPeak,
@@ -185,11 +192,12 @@ function finalizeBuildMetrics(instanceId: string) {
   global.__phaseTrackingMetrics = global.__phaseTrackingMetrics || {};
   global.__phaseTrackingMetrics[instanceId] = {
     phases: serializedPhases,
-    overallDuration: performance.now() - metrics.overallStartTime,
+    overallDuration: now - metrics.overallStartTime,
     globalMemoryPeak: metrics.globalMemoryPeak,
     memorySnapshots: metrics.memorySnapshots.length,
     memoryStats: calculateMemoryStats(metrics.memorySnapshots),
   };
+  buildMetrics.delete(instanceId);
 }
 
 function calculateMemoryStats(snapshots: MemorySnapshot[]) {
