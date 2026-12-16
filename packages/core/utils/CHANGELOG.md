@@ -1,5 +1,19 @@
 # @atlaspack/utils
 
+## 3.4.9
+
+### Patch Changes
+
+- [#1183](https://github.com/atlassian-labs/atlaspack/pull/1183) [`78541c2`](https://github.com/atlassian-labs/atlaspack/commit/78541c2c6b431e9079dc45453be336b8c2d2c47e) Thanks [@prageeth](https://github.com/prageeth)! - Write single-chunk bundles without copying in `replaceStream`, skip line and column tracking when no source map replacements are requested, and stop copying Buffer chunks in `TapStream`. Written bytes are unchanged. The change is behind the `writeZeroCopy` feature flag, off by default.
+
+- Updated dependencies [[`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5), [`66af2c5`](https://github.com/atlassian-labs/atlaspack/commit/66af2c51388e884aab7f393bf7ea36a8a7042170), [`4037a5b`](https://github.com/atlassian-labs/atlaspack/commit/4037a5b97bba49e0659289fc39bbd829d553d8ac), [`5ddeefd`](https://github.com/atlassian-labs/atlaspack/commit/5ddeefd853a13647b7c7f7c72caad35a797ac115), [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505), [`fab58e2`](https://github.com/atlassian-labs/atlaspack/commit/fab58e2b4814429a0a8eb7f8534107198cefff39), [`2f03c9d`](https://github.com/atlassian-labs/atlaspack/commit/2f03c9d0de522fef6c32c7696669eeabeb528fa6), [`78541c2`](https://github.com/atlassian-labs/atlaspack/commit/78541c2c6b431e9079dc45453be336b8c2d2c47e)]:
+  - @atlaspack/feature-flags@2.31.5
+  - @atlaspack/rust@4.0.2
+  - @atlaspack/source-map@3.3.11
+  - @atlaspack/types-internal@2.25.9
+  - @atlaspack/logger@2.14.59
+  - @atlaspack/codeframe@2.13.49
+
 ## 3.4.8
 
 ### Patch Changes

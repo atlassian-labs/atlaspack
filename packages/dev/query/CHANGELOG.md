@@ -1,5 +1,14 @@
 # @atlaspack/query
 
+## 2.14.69
+
+### Patch Changes
+
+- Updated dependencies [[`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5), [`66af2c5`](https://github.com/atlassian-labs/atlaspack/commit/66af2c51388e884aab7f393bf7ea36a8a7042170), [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505), [`2bd29ee`](https://github.com/atlassian-labs/atlaspack/commit/2bd29ee9f580448ab20e2f55620232ca5b199aaf), [`78541c2`](https://github.com/atlassian-labs/atlaspack/commit/78541c2c6b431e9079dc45453be336b8c2d2c47e)]:
+  - @atlaspack/core@2.39.4
+  - @atlaspack/graph@3.6.29
+  - @atlaspack/cache@3.2.62
+
 ## 2.14.68
 
 ### Patch Changes

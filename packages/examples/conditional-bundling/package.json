@@ -19,8 +19,8 @@
     "react-dom": "^17.0.2"
   },
   "devDependencies": {
-    "@atlaspack/cli": "2.15.29",
-    "@atlaspack/reporter-conditional-manifest": "2.15.48",
+    "@atlaspack/cli": "2.15.30",
+    "@atlaspack/reporter-conditional-manifest": "2.15.49",
     "@types/react-dom": "^17.0.2",
     "express": "*"
   },

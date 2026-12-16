@@ -1,6 +1,6 @@
 {
   "name": "@atlaspack/resolver-tesseract",
-  "version": "2.15.39",
+  "version": "2.15.40",
   "license": "(MIT OR Apache-2.0)",
   "publishConfig": {
     "access": "public",
@@ -17,8 +17,8 @@
     "node": ">= 16.0.0"
   },
   "dependencies": {
-    "@atlaspack/node-resolver-core": "3.7.37",
-    "@atlaspack/plugin": "2.14.66"
+    "@atlaspack/node-resolver-core": "3.7.38",
+    "@atlaspack/plugin": "2.14.67"
   },
   "type": "commonjs",
   "scripts": {

@@ -1,5 +1,42 @@
 # @atlaspack/config-default
 
+## 20.0.4
+
+### Patch Changes
+
+- Updated dependencies [[`5d9961c`](https://github.com/atlassian-labs/atlaspack/commit/5d9961ccb49c23664c01e55a5d38c2108cfcc9f5), [`c618e90`](https://github.com/atlassian-labs/atlaspack/commit/c618e902b088e0429c4ed80d4de0fff18d2a92d4), [`4037a5b`](https://github.com/atlassian-labs/atlaspack/commit/4037a5b97bba49e0659289fc39bbd829d553d8ac), [`ed9fa43`](https://github.com/atlassian-labs/atlaspack/commit/ed9fa432ce979e416e58b230595c4e74e48dca95), [`8d546cd`](https://github.com/atlassian-labs/atlaspack/commit/8d546cdfb3d6f08b140961a357791ff348158505), [`2bd29ee`](https://github.com/atlassian-labs/atlaspack/commit/2bd29ee9f580448ab20e2f55620232ca5b199aaf), [`78541c2`](https://github.com/atlassian-labs/atlaspack/commit/78541c2c6b431e9079dc45453be336b8c2d2c47e)]:
+  - @atlaspack/core@2.39.4
+  - @atlaspack/bundler-default@3.4.39
+  - @atlaspack/optimizer-image@20.0.4
+  - @atlaspack/transformer-html@2.15.44
+  - @atlaspack/transformer-image@20.0.4
+  - @atlaspack/transformer-js@20.1.3
+  - @atlaspack/packager-html@2.15.49
+  - @atlaspack/packager-js@2.25.14
+  - @atlaspack/runtime-browser-hmr@2.15.24
+  - @atlaspack/runtime-js@2.20.24
+  - @atlaspack/transformer-css@2.15.28
+  - @atlaspack/transformer-postcss@2.14.67
+  - @atlaspack/transformer-svg@2.14.67
+  - @atlaspack/optimizer-css@2.15.28
+  - @atlaspack/optimizer-swc@2.16.13
+  - @atlaspack/packager-css@2.15.28
+  - @atlaspack/optimizer-svgo@2.14.67
+  - @atlaspack/packager-svg@2.14.67
+  - @atlaspack/reporter-dev-server@2.14.67
+  - @atlaspack/runtime-react-refresh@2.16.24
+  - @atlaspack/runtime-service-worker@2.15.24
+  - @atlaspack/transformer-posthtml@2.14.67
+  - @atlaspack/transformer-react-refresh-wrap@2.15.43
+  - @atlaspack/resolver-default@2.14.67
+  - @atlaspack/compressor-raw@2.13.69
+  - @atlaspack/namer-default@2.14.67
+  - @atlaspack/optimizer-htmlnano@2.14.67
+  - @atlaspack/packager-raw@2.14.67
+  - @atlaspack/packager-wasm@2.14.67
+  - @atlaspack/transformer-json@2.14.67
+  - @atlaspack/transformer-raw@2.14.67
+
 ## 20.0.3
 
 ### Patch Changes
