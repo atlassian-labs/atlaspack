@@ -142,24 +142,27 @@ async function run({
       return true;
     });
 
-  let cachedBundles = new Set(
-    bundles.filter((b) => api.canSkipSubrequest(bundleGraph.getHash(b))),
-  );
+  let completeBundles = 0;
+  const packageInputs = bundles.map((bundle) => {
+    const id = bundleGraph.getHash(bundle);
+    const cached = api.canSkipSubrequest(id);
+    if (cached) {
+      completeBundles++;
+    }
+    return {bundle, id, cached};
+  });
 
   // Package on the main thread if there is only one bundle to package.
   // This avoids the cost of serializing the bundle graph for single file change builds.
-  let useMainThread =
-    bundles.length === 1 || bundles.length - cachedBundles.size <= 1;
+  let useMainThread = bundles.length - completeBundles <= 1;
 
   try {
-    let completeBundles = cachedBundles.size;
     reportPackagingProgress(completeBundles, bundles.length);
 
     await Promise.all(
-      bundles.map(async (bundle) => {
-        let request = createPackageRequest({
+      packageInputs.map(async ({bundle, id, cached}) => {
+        let request = createPackageRequest(id, {
           bundle,
-          bundleGraph,
           bundleGraphReference: ref,
           optionsRef,
           useMainThread,
@@ -167,7 +170,7 @@ async function run({
 
         let info = await api.runRequest(request);
 
-        if (!cachedBundles.has(bundle)) {
+        if (!cached) {
           completeBundles++;
           reportPackagingProgress(completeBundles, bundles.length);
         }

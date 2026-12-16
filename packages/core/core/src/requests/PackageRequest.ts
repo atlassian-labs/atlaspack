@@ -5,7 +5,6 @@ import type {SharedReference} from '@atlaspack/workers';
 import type {StaticRunOpts} from '../RequestTracker';
 import {requestTypes} from '../RequestTracker';
 import type {Bundle} from '../types';
-import type BundleGraph from '../BundleGraph';
 import type {BundleInfo, RunPackagerRunnerResult} from '../PackagerRunner';
 import type {ConfigAndCachePath} from './AtlaspackConfigRequest';
 
@@ -19,7 +18,6 @@ import logger from '@atlaspack/logger';
 import ThrowableDiagnostic, {Diagnostic} from '@atlaspack/diagnostic';
 
 type PackageRequestInput = {
-  bundleGraph: BundleGraph;
   bundle: Bundle;
   bundleGraphReference: SharedReference;
   optionsRef: SharedReference;
@@ -40,11 +38,12 @@ export type PackageRequest = {
 };
 
 export function createPackageRequest(
+  id: ContentKey,
   input: PackageRequestInput,
 ): PackageRequest {
   return {
     type: requestTypes.package_request,
-    id: input.bundleGraph.getHash(input.bundle),
+    id,
     run,
     input,
   };
