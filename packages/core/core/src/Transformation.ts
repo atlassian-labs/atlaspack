@@ -171,7 +171,11 @@ export default class Transformation {
       // If no existing sourcemap was found, initialize asset.sourceContent
       // with the original contents. This will be used when the transformer
       // calls setMap to ensure the source content is in the sourcemap.
-      if (!getFeatureFlag('omitSourcesContentInMemory')) {
+      // Code supplied by the request can differ from the contents on disk.
+      if (
+        this.request.code != null ||
+        !getFeatureFlag('omitSourcesContentInMemory')
+      ) {
         asset.sourceContent = await asset.getCode();
       }
     }
