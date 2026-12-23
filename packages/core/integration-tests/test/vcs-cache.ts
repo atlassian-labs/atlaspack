@@ -487,6 +487,46 @@ describe.v2('vcs cache', () => {
     }
   });
 
+  it('tracks compact yarn.lock resolutions across a dirty snapshot', async () => {
+    const {root, file1} = setupGitRepository();
+    const vcsFS = new NodeVCSAwareFS({
+      gitRepoPath: root,
+      excludePatterns: [],
+      logEventDiff: null,
+    });
+    const lockfile = path.join(root, 'yarn.lock');
+    const compact = `__metadata:
+  version: 10
+  compactLockfile: "workspaceResolutions, npmResolutions"
+"lodash@npm:^4.17.21":
+  version: 4.17.21
+"sample_repository@workspace:.":
+  version: 0.0.0-use.local
+`;
+    fs.writeFileSync(
+      lockfile,
+      compact.replace('version: 4.17.21', 'version: 4.17.22'),
+    );
+    await bundle(file1, {
+      inputFS: vcsFS,
+      outputFS: vcsFS,
+      shouldDisableCache: false,
+      featureFlags: {vcsMode: 'NEW', vcsCompactYarnLock: true},
+    });
+
+    // HEAD also resolves to 4.17.21. Only the dirty snapshot records 4.17.22.
+    fs.writeFileSync(lockfile, compact);
+    const changes = await vcsFS.getEventsSince(root, findSnapshotPath(), {});
+    assert.deepEqual(
+      changes
+        .filter(
+          (e) => e.path === path.join(root, 'node_modules/lodash/file1.js'),
+        )
+        .map((e) => e.type),
+      ['delete', 'create'],
+    );
+  });
+
   it('can detect changes to node_modules', async () => {
     const {root, file1, changeFile3Hash, changeLockfileHash} =
       setupGitRepository();

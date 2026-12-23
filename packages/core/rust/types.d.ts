@@ -193,11 +193,13 @@ export declare function determineJsxConfiguration(
 export declare function getVcsStateSnapshot(
   path: string,
   excludePatterns: Array<string>,
+  compactYarnLock?: boolean | undefined | null,
 ): object;
 export declare function getEventsSince(
   repoPath: string,
   vcsStateSnapshot: unknown,
   newRev?: string | undefined | null,
+  compactYarnLock?: boolean | undefined | null,
 ): object;
 export type LMDB = Lmdb;
 export class Lmdb {

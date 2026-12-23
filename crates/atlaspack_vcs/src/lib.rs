@@ -161,6 +161,7 @@ impl VCSState {
     path: &Path,
     exclude_patterns: &[String],
     failure_mode: FailureMode,
+    compact_yarn_lock: bool,
   ) -> anyhow::Result<VCSState> {
     tracing::info!("Reading VCS state");
     let git_hash = rev_parse(path, "HEAD")?;
@@ -174,7 +175,7 @@ impl VCSState {
       .unwrap_or(u32::MAX);
     tracing::info!("Listed dirty files in: {:?} ms", files_listing_duration);
     let yarn_states_start_time = Instant::now();
-    let yarn_states = list_yarn_states(path, failure_mode)?;
+    let yarn_states = list_yarn_states(path, failure_mode, compact_yarn_lock)?;
     let yarn_states_duration = yarn_states_start_time
       .elapsed()
       .as_millis()
@@ -196,6 +197,7 @@ impl VCSState {
 pub fn list_yarn_states(
   repo: &Path,
   failure_mode: FailureMode,
+  compact_yarn_lock: bool,
 ) -> anyhow::Result<Vec<YarnSnapshot>> {
   let yarn_lock_files = vcs_list_yarn_lock_files(repo)?;
   tracing::info!(?failure_mode, "Found yarn.lock files");
@@ -217,6 +219,7 @@ pub fn list_yarn_states(
       let yarn_lock: Result<YarnLock, _> = parse_yarn_lock(
         &String::from_utf8(yarn_lock_blob)
           .map_err(|err| anyhow!("Failed to parse {yarn_lock_path:?} as UTF-8: {err}"))?,
+        compact_yarn_lock,
       )
       .map_err(|err| anyhow!("Failed to parse {yarn_lock_path:?}: {err}"));
 
@@ -487,6 +490,7 @@ pub fn get_changed_files(
   vcs_state: &VCSState,
   new_rev: Option<&str>,
   failure_mode: FailureMode,
+  compact_yarn_lock: bool,
 ) -> anyhow::Result<Vec<FileChangeEvent>> {
   let old_rev = &vcs_state.git_hash;
   let old_commit = rev_parse(repo_path, old_rev)?;
@@ -535,7 +539,7 @@ pub fn get_changed_files(
       let maybe_old_yarn_lock_blob =
         get_file_contents_at_commit(repo_path, &old_commit, yarn_lock_path)?;
       maybe_old_yarn_lock_blob
-        .map(|s| parse_yarn_lock(&s))
+        .map(|s| parse_yarn_lock(&s, compact_yarn_lock))
         .transpose()?
     };
 
@@ -547,7 +551,7 @@ pub fn get_changed_files(
       std::fs::read_to_string(repo_path.join(yarn_lock_path))
         .map_err(|err| anyhow!("Failed to read {yarn_lock_path:?} from file-system: {err}"))?
     };
-    let new_yarn_lock: YarnLock = parse_yarn_lock(&new_yarn_lock_blob)?;
+    let new_yarn_lock: YarnLock = parse_yarn_lock(&new_yarn_lock_blob, compact_yarn_lock)?;
 
     let node_modules_path = repo_path.join(&node_modules_relative_path);
     let yarn_state = parse_yarn_state_file(&node_modules_path).map_err(|err| {

@@ -3,6 +3,7 @@ import path from 'path';
 
 import {deserialize, serialize} from '@atlaspack/build-cache';
 import {Cache} from '@atlaspack/cache';
+import {escapeMarkdown} from '@atlaspack/diagnostic';
 import {getFeatureFlag} from '@atlaspack/feature-flags';
 import {ContentGraph} from '@atlaspack/graph';
 import type {
@@ -2133,9 +2134,13 @@ function logErrorOnBailout(
       },
     });
   } else {
+    const detail =
+      getFeatureFlag('vcsCompactYarnLock') && e.message
+        ? ` ${escapeMarkdown(e.message)}`
+        : '';
     logger.warn({
       origin: '@atlaspack/core',
-      message: `Unexpected error loading cache from disk, building with clean cache.`,
+      message: `Unexpected error loading cache from disk, building with clean cache.${detail}`,
       meta: {
         errorMessage: e.message,
         errorStack: e.stack,
