@@ -54,8 +54,70 @@ impl YarnLock {
   }
 }
 
-pub fn parse_yarn_lock(contents: &str) -> anyhow::Result<YarnLock> {
-  let yarn_lock: YarnLock = serde_yaml_ng::from_str(contents)?;
+// Only infer locators that Yarn omitted under an explicit compactLockfile option.
+fn compact_resolution(
+  key: &str,
+  entry: &serde_yaml_ng::Value,
+  npm: bool,
+  workspace: bool,
+) -> Option<YarnResolution> {
+  let fields = entry.as_mapping()?;
+  if fields.contains_key("resolution") {
+    return None; // Don't mask a malformed explicit resolution.
+  }
+  let mut descriptors = key.split(", ");
+  let resolution = if descriptors.clone().any(|d| d.contains("@workspace:")) {
+    if !workspace {
+      return None;
+    }
+    // Use the path descriptor, not a shorthand or semver selector.
+    descriptors
+      .find(|d| {
+        d.split_once("@workspace:").is_some_and(|(name, range)| {
+          !name.is_empty()
+            && !matches!(range, "" | "^" | "~" | "*")
+            && nodejs_semver::Range::parse(range).is_err()
+        })
+      })?
+      .to_owned()
+  } else {
+    if !npm {
+      return None;
+    }
+    let (name, _) = descriptors.next()?.split_once("@npm:")?;
+    let version = fields.get("version")?.as_str()?;
+    if name.is_empty() || version.is_empty() {
+      return None;
+    }
+    format!("{name}@npm:{version}")
+  };
+  let checksum = match fields.get("checksum") {
+    None | Some(serde_yaml_ng::Value::Null) => None,
+    Some(value) => Some(value.as_str()?.to_owned()),
+  };
+  Some(YarnResolution {
+    resolution,
+    checksum,
+  })
+}
+
+pub fn parse_yarn_lock(contents: &str, compact_yarn_lock: bool) -> anyhow::Result<YarnLock> {
+  let mut yarn_lock: YarnLock = serde_yaml_ng::from_str(contents)?;
+  if compact_yarn_lock
+    && let Some(YarnLockEntry::Other(metadata)) = yarn_lock.inner.get("__metadata")
+    && let Some(features) = metadata.get("compactLockfile").and_then(|v| v.as_str())
+  {
+    let mut features = features.split(',').map(str::trim);
+    let npm = features.clone().any(|f| f == "npmResolutions");
+    let workspace = features.any(|f| f == "workspaceResolutions");
+    for (key, value) in &mut yarn_lock.inner {
+      if let YarnLockEntry::Other(entry) = value
+        && let Some(resolution) = compact_resolution(key, entry, npm, workspace)
+      {
+        *value = YarnLockEntry::Resolution(resolution);
+      }
+    }
+  }
   yarn_lock.validate()?;
   Ok(yarn_lock)
 }
@@ -224,6 +286,59 @@ mod test {
   use std::path::PathBuf;
 
   use super::*;
+  use pretty_assertions::assert_eq;
+
+  const COMPACT: &str = r#"
+__metadata:
+  compactLockfile: "workspaceEdges, workspaceResolutions, npmResolutions"
+"@scope/pkg@npm:^1, @scope/pkg@npm:~1.2.0":
+  version: 1.2.3
+  checksum: abc
+  originalDescriptors: ["@scope/pkg@root:*"]
+"app@workspace:*, app@workspace:^, app@workspace:~1, app@workspace:packages/app":
+  version: 0.0.0
+"other@npm:1":
+  resolution: "other@npm:1.0.0"
+"#;
+
+  #[test]
+  fn compact_lock_requires_flag_and_matching_metadata() {
+    assert!(parse_yarn_lock(COMPACT, false).is_err());
+    for invalid in [
+      COMPACT.replace("npmResolutions", ""),
+      COMPACT.replace("workspaceResolutions", ""),
+      COMPACT.replace("compactLockfile", "other"),
+      COMPACT.replace(", app@workspace:packages/app", ""),
+      COMPACT.replace("version: 1.2.3", "resolution: []"),
+      COMPACT.replace("version: 1.2.3", "version: null"),
+    ] {
+      assert!(parse_yarn_lock(&invalid, true).is_err(), "{invalid}");
+    }
+  }
+
+  #[test]
+  fn compact_lock_only_invalidates_changed_resolutions() -> anyhow::Result<()> {
+    let explicit = COMPACT
+      .replace("version: 1.2.3", "resolution: '@scope/pkg@npm:1.2.3'")
+      .replace("version: 0.0.0", "resolution: 'app@workspace:packages/app'");
+    let old = parse_yarn_lock(&explicit, false)?;
+    let compact = parse_yarn_lock(COMPACT, true)?;
+    assert_eq!(compact.inner(), old.inner());
+    let changed = parse_yarn_lock(&COMPACT.replace("1.2.3", "1.2.4"), true)?;
+    let state = serde_yaml_ng::from_str(
+      r#"
+"@scope/pkg@npm:1.2.4":
+  locations: [node_modules/@scope/pkg]
+"app@workspace:packages/app":
+  locations: [node_modules/app]
+"#,
+    )?;
+    assert_eq!(
+      get_changed_node_modules(Path::new(""), &Some(compact), &changed, &state),
+      vec![PathBuf::from("node_modules/@scope/pkg")]
+    );
+    Ok(())
+  }
 
   #[test]
   fn test_generate_events() -> anyhow::Result<()> {
@@ -234,8 +349,8 @@ mod test {
     let new_yarn_lock_path = samples_path.join("new/yarn-lock");
     let yarn_state_path = samples_path.join("new/yarn-state.yml");
 
-    let old_yarn_lock = parse_yarn_lock(&std::fs::read_to_string(old_yarn_lock_path)?)?;
-    let new_yarn_lock = parse_yarn_lock(&std::fs::read_to_string(new_yarn_lock_path)?)?;
+    let old_yarn_lock = parse_yarn_lock(&std::fs::read_to_string(old_yarn_lock_path)?, false)?;
+    let new_yarn_lock = parse_yarn_lock(&std::fs::read_to_string(new_yarn_lock_path)?, false)?;
     let yarn_state: YarnStateFile =
       serde_yaml_ng::from_str(&std::fs::read_to_string(yarn_state_path)?)?;
     yarn_state.validate()?;
@@ -264,7 +379,7 @@ mod test {
     let new_yarn_lock_path = samples_path.join("new/yarn-lock");
     let yarn_state_path = samples_path.join("new/yarn-state.yml");
 
-    let new_yarn_lock = parse_yarn_lock(&std::fs::read_to_string(new_yarn_lock_path)?)?;
+    let new_yarn_lock = parse_yarn_lock(&std::fs::read_to_string(new_yarn_lock_path)?, false)?;
     let yarn_state: YarnStateFile =
       serde_yaml_ng::from_str(&std::fs::read_to_string(yarn_state_path)?)?;
     yarn_state.validate()?;

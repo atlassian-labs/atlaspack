@@ -77,6 +77,14 @@ export const DEFAULT_FEATURE_FLAGS = {
   vcsMode: 'OLD' as ConsistencyCheckFeatureFlagValue,
 
   /**
+   * Restore omitted Yarn resolutions when comparing VCS snapshots.
+   *
+   * @author Jake Lane <jlane2@atlassian.com>
+   * @since 2026-12-23
+   */
+  vcsCompactYarnLock: false,
+
+  /**
    * Deduplicates environments across cache / memory entities
    *
    * @author Pedro Tacla Yamada <pyamada@atlassian.com>
