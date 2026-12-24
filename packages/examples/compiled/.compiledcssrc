@@ -1,5 +1,3 @@
 {
-  "extract": false,
-  "unsafeReportSafeAssetsForMigration": false,
-  "unsafeUseSafeAssets": false,
+  "extract": false
 }

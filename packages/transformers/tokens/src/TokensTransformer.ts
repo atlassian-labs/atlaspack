@@ -6,29 +6,78 @@ import {
 } from '@atlaspack/diagnostic';
 import {getFeatureFlag} from '@atlaspack/feature-flags';
 import {Transformer} from '@atlaspack/plugin';
-import {
-  applyTokensPlugin,
-  hashCode,
-  isSafeFromJs,
-  TokensPluginResult,
-} from '@atlaspack/rust';
+import {applyTokensPlugin, TokensPluginResult} from '@atlaspack/rust';
 import SourceMap from '@atlaspack/source-map';
-import {
-  loadCompiledCssInJsConfig,
-  loadTokensConfig,
-} from '@atlaspack/transformer-js';
+import {validateSchema} from '@atlaspack/utils';
+import path from 'path';
+
+type AtlaskitTokensConfigPartial = {
+  shouldUseAutoFallback?: boolean;
+  shouldForceAutoFallback?: boolean;
+  forceAutoFallbackExemptions?: Array<string>;
+  defaultTheme?: 'light' | 'legacy-light';
+  tokenDataPath: string;
+};
+
+type AtlaskitTokensConfig = Required<AtlaskitTokensConfigPartial>;
+
+const TOKENS_CONFIG_SCHEMA = {
+  type: 'object',
+  properties: {
+    shouldUseAutoFallback: {type: 'boolean'},
+    shouldForceAutoFallback: {type: 'boolean'},
+    forceAutoFallbackExemptions: {
+      type: 'array',
+      items: {type: 'string'},
+    },
+    defaultTheme: {type: 'string', enum: ['light', 'legacy-light']},
+    tokenDataPath: {type: 'string'},
+  },
+  additionalProperties: false,
+} as const;
 
 export default new Transformer({
-  // eslint-disable-next-line require-await
   async loadConfig({config, options}) {
     if (!getFeatureFlag('enableTokensTransformer')) {
       return undefined;
     }
 
-    return {
-      tokensConfig: await loadTokensConfig(config, options),
-      compiledCssInJsConfig: await loadCompiledCssInJsConfig(config, options),
-    };
+    const conf = await config.getConfigFrom<AtlaskitTokensConfigPartial>(
+      options.projectRoot + '/index',
+      [],
+      {
+        packageKey: '@atlaspack/transformer-tokens',
+      },
+    );
+
+    if (conf && conf.contents) {
+      validateSchema.diagnostic(
+        TOKENS_CONFIG_SCHEMA,
+        {
+          data: conf.contents,
+          source: () => options.inputFS.readFileSync(conf.filePath, 'utf8'),
+          filePath: conf.filePath,
+          prependKey: `/${encodeJSONKeyComponent('@atlaspack/transformer-tokens')}`,
+        },
+        '@atlaspack/transformer-tokens',
+        'Invalid config for @atlaspack/transformer-tokens',
+      );
+
+      const tokensConfig = conf.contents;
+
+      const resolvedConfig: AtlaskitTokensConfig = {
+        shouldUseAutoFallback: tokensConfig.shouldUseAutoFallback ?? true,
+        shouldForceAutoFallback: tokensConfig.shouldForceAutoFallback ?? true,
+        forceAutoFallbackExemptions:
+          tokensConfig.forceAutoFallbackExemptions ?? [],
+        defaultTheme: tokensConfig.defaultTheme ?? 'light',
+        tokenDataPath: path.join(
+          options.projectRoot,
+          tokensConfig.tokenDataPath,
+        ),
+      };
+      return resolvedConfig;
+    }
   },
 
   async transform({asset, options, config, logger}) {
@@ -45,34 +94,8 @@ export default new Transformer({
       return [asset];
     }
 
-    if (getFeatureFlag('compiledCssInJsTransformer')) {
-      if (
-        config?.compiledCssInJsConfig.unsafeReportSafeAssetsForMigration ||
-        config?.compiledCssInJsConfig?.unsafeUseSafeAssets
-      ) {
-        asset.meta.compiledCodeHash ??= hashCode(code);
-      }
-
-      if (config?.compiledCssInJsConfig?.unsafeUseSafeAssets) {
-        if (!config.compiledCssInJsConfig.configPath) {
-          throw new Error(
-            'configPath is required when unsafeUseSafeAssets is enabled',
-          );
-        }
-
-        asset.meta.useRustCompiledTransform ??= isSafeFromJs(
-          asset.meta.compiledCodeHash as string,
-          config.compiledCssInJsConfig.configPath,
-        );
-
-        if (asset.meta.useRustCompiledTransform) {
-          return [asset];
-        }
-      }
-    }
-
     const codeBuffer = Buffer.from(code);
-    if (!config?.tokensConfig) {
+    if (!config) {
       // If no config provided, just return asset unchanged.
       return [asset];
     }
@@ -83,9 +106,7 @@ export default new Transformer({
         projectRoot: options.projectRoot,
         isSource: asset.isSource,
         sourceMaps: !!asset.env.sourceMap,
-        tokensOptions: {
-          ...config.tokensConfig,
-        },
+        tokensOptions: config,
       }) as Promise<TokensPluginResult>
     ).catch((error) => {
       // Re-throw with context about which file failed.
@@ -163,7 +184,7 @@ export default new Transformer({
     }
 
     // Ensure this transform is invalidated when the token data changes
-    asset.invalidateOnFileChange(config.tokensConfig.tokenDataPath);
+    asset.invalidateOnFileChange(config.tokenDataPath);
 
     // Handle sourcemap merging if sourcemap is generated
     if (result.map != null) {

@@ -203,9 +203,6 @@
       "path": "./packages/reporters/cli/tsconfig.json"
     },
     {
-      "path": "./packages/reporters/compiled-css-in-js-migration-map/tsconfig.json"
-    },
-    {
       "path": "./packages/reporters/conditional-manifest/tsconfig.json"
     },
     {
@@ -249,9 +246,6 @@
     },
     {
       "path": "./packages/transformers/babel/tsconfig.json"
-    },
-    {
-      "path": "./packages/transformers/compiled-css-in-js/tsconfig.json"
     },
     {
       "path": "./packages/transformers/compiled-external/tsconfig.json"

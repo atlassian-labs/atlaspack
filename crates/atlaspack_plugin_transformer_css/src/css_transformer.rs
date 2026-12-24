@@ -28,7 +28,6 @@ use crate::css_transformer_config::{CssModulesConfig, CssModulesFullConfig, CssT
 pub struct AtlaspackCssTransformerPlugin {
   project_root: PathBuf,
   css_modules_config: CssModulesFullConfig,
-  is_compiled_css_in_js_transformer_enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -63,15 +62,9 @@ impl AtlaspackCssTransformerPlugin {
       })
       .unwrap_or_default();
 
-    let is_compiled_css_in_js_transformer_enabled = ctx
-      .options
-      .feature_flags
-      .bool_enabled("compiledCssInJsTransformer");
-
     Ok(AtlaspackCssTransformerPlugin {
       project_root: ctx.options.project_root.clone(),
       css_modules_config,
-      is_compiled_css_in_js_transformer_enabled,
     })
   }
 
@@ -97,36 +90,11 @@ impl AtlaspackCssTransformerPlugin {
     // enabled
     asset.is_source && self.css_modules_config.global.unwrap_or_default()
   }
-
-  fn handle_compiled_css_asset(&self, asset: &mut Asset) -> Result<(), Error> {
-    let code = asset.code.as_str()?;
-    let rules: Vec<String> = code.split("\n").map(|s| s.to_string()).collect();
-
-    // styleRules will be consumed by the optimiser in @compiled/parcel-optimizer
-    asset
-      .meta
-      .insert("styleRules".into(), serde_json::to_value(rules)?);
-
-    // Empty the code because we only use compiled CSS assets for their metadata
-    asset.code = Code::new(vec![]);
-
-    Ok(())
-  }
 }
 
 #[async_trait]
 impl TransformerPlugin for AtlaspackCssTransformerPlugin {
   async fn transform(&self, asset: Asset) -> Result<TransformResult, Error> {
-    if self.is_compiled_css_in_js_transformer_enabled && asset.file_path.ends_with(".compiled.css")
-    {
-      let mut asset = asset;
-      self.handle_compiled_css_asset(&mut asset)?;
-
-      return Ok(TransformResult {
-        asset,
-        ..Default::default()
-      });
-    }
     let css_modules = if self.is_css_module(&asset) {
       Some(lightningcss::css_modules::Config {
         dashed_idents: asset.is_source && self.css_modules_config.dashed_idents.unwrap_or_default(),
