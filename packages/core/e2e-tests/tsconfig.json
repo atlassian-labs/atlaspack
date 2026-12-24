@@ -22,6 +22,9 @@
     },
     {
       "path": "../../transformers/compiled-external/tsconfig.json"
+    },
+    {
+      "path": "../../transformers/compiled/tsconfig.json"
     }
   ]
 }

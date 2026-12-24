@@ -312,7 +312,6 @@ if (!nativeBinding) {
 
 const {
   addEnvironment,
-  applyCompiledCssInJsPlugin,
   applyTokensPlugin,
   atlaspackNapiBuild,
   atlaspackNapiBuildAssetGraph,
@@ -340,11 +339,9 @@ const {
   getVcsStateSnapshot,
   Hash,
   hashBuffer,
-  hashCode,
   hashString,
   initializeMonitoring,
   initTracingSubscriber,
-  isSafeFromJs,
   Lmdb,
   LmdbJsLite,
   newNodejsWorker,
@@ -362,7 +359,6 @@ const {
 } = nativeBinding
 
 module.exports.addEnvironment = addEnvironment
-module.exports.applyCompiledCssInJsPlugin = applyCompiledCssInJsPlugin
 module.exports.applyTokensPlugin = applyTokensPlugin
 module.exports.atlaspackNapiBuild = atlaspackNapiBuild
 module.exports.atlaspackNapiBuildAssetGraph = atlaspackNapiBuildAssetGraph
@@ -390,11 +386,9 @@ module.exports.getNativeMemoryStats = getNativeMemoryStats
 module.exports.getVcsStateSnapshot = getVcsStateSnapshot
 module.exports.Hash = Hash
 module.exports.hashBuffer = hashBuffer
-module.exports.hashCode = hashCode
 module.exports.hashString = hashString
 module.exports.initializeMonitoring = initializeMonitoring
 module.exports.initTracingSubscriber = initTracingSubscriber
-module.exports.isSafeFromJs = isSafeFromJs
 module.exports.Lmdb = Lmdb
 module.exports.LmdbJsLite = LmdbJsLite
 module.exports.newNodejsWorker = newNodejsWorker

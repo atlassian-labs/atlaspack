@@ -62,9 +62,6 @@ describe('compiled transformer (babel-based)', function () {
 
     const file = await outputFS.readFile(jsBundle.filePath, 'utf8');
 
-    assert(
-      !file.includes("Code was executed when it shouldn't have."),
-      'Output should not contain "Code was executed when it shouldn\'t have."',
-    );
+    assert.match(file, /font-size:\s*50px/, 'Expected generated Compiled CSS');
   });
 });

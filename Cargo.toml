@@ -34,9 +34,6 @@ for_kv_map = "allow"
 # cargo = { priority = -1, level = "deny" }
 
 [workspace.dependencies]
-atlassian_swc_compiled_css = { path = "crates/atlassian-swc-compiled-css" }
-atlassian_swc_compiled_css_postcss = { path = "crates/atlassian-swc-compiled-css-postcss" }
-atlassian_swc_compiled_css_strip_runtime = { path = "crates/atlassian-swc-compiled-css-strip-runtime" }
 aho-corasick = "1.1.3"
 anyhow = "1.0.100"
 assert_fs = "1.1.3"
