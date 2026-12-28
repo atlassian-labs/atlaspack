@@ -5,7 +5,7 @@ import type {FilePath} from '@atlaspack/types-internal';
 import type {Event, Options as WatcherOptions} from '@parcel/watcher';
 import {registerSerializableClass} from '@atlaspack/build-cache';
 import logger, {instrumentAsync} from '@atlaspack/logger';
-import {getFeatureFlagValue} from '@atlaspack/feature-flags';
+import {getFeatureFlag, getFeatureFlagValue} from '@atlaspack/feature-flags';
 
 import packageJSON from '../package.json';
 
@@ -89,7 +89,12 @@ export class NodeVCSAwareFS extends NodeFS {
           (
             await instrumentAsync('NodeVCSAwareFS::rust.getEventsSince', () =>
               // @ts-expect-error TS2739
-              getEventsSince(gitRepoPath, vcsState, null),
+              getEventsSince(
+                gitRepoPath,
+                vcsState,
+                null,
+                getFeatureFlag('vcsCompactYarnLock'),
+              ),
             )
           )
             // @ts-expect-error TS7006
@@ -160,8 +165,13 @@ export class NodeVCSAwareFS extends NodeFS {
     try {
       vcsState = await instrumentAsync(
         'NodeVCSAwareFS::getVcsStateSnapshot',
-        // @ts-expect-error TS2322
-        () => getVcsStateSnapshot(gitRepoPath, this.#excludePatterns),
+        () =>
+          // @ts-expect-error TS2739
+          getVcsStateSnapshot(
+            gitRepoPath,
+            this.#excludePatterns,
+            getFeatureFlag('vcsCompactYarnLock'),
+          ),
       );
 
       logger.verbose({

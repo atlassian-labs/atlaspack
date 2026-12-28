@@ -36,6 +36,7 @@ pub fn get_vcs_state_snapshot(
   env: Env,
   path: String,
   exclude_patterns: Vec<String>,
+  compact_yarn_lock: Option<bool>,
 ) -> napi::Result<JsObject> {
   run_in_background(env, move || {
     let path = Path::new(&path);
@@ -43,6 +44,7 @@ pub fn get_vcs_state_snapshot(
       path,
       &exclude_patterns,
       FailureMode::IgnoreMissingNodeModules,
+      compact_yarn_lock.unwrap_or_default(),
     )
   })
 }
@@ -67,6 +69,7 @@ pub fn get_events_since(
   repo_path: String,
   vcs_state_snapshot: JsUnknown,
   new_rev: Option<String>,
+  compact_yarn_lock: Option<bool>,
 ) -> napi::Result<JsObject> {
   let vcs_state = env.from_js_value::<VCSState, _>(vcs_state_snapshot)?;
 
@@ -77,6 +80,7 @@ pub fn get_events_since(
       &vcs_state,
       new_rev.as_deref(),
       FailureMode::IgnoreMissingNodeModules,
+      compact_yarn_lock.unwrap_or_default(),
     )?;
 
     let files: Vec<NodeChangeEvent> = files

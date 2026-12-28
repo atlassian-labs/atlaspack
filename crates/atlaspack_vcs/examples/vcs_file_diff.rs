@@ -4,6 +4,8 @@ use clap::Parser;
 #[derive(Debug, clap::Parser)]
 #[command(version, about, long_about = None)]
 struct Options {
+  #[arg(long)]
+  compact_yarn_lock: bool,
   #[command(subcommand)]
   command: Command,
 }
@@ -34,7 +36,10 @@ enum Command {
 fn main() {
   tracing_subscriber::fmt::init();
 
-  let Options { command } = Options::parse();
+  let Options {
+    command,
+    compact_yarn_lock,
+  } = Options::parse();
 
   match command {
     Command::Snapshot {
@@ -45,6 +50,7 @@ fn main() {
         &repository_root,
         &exclude,
         FailureMode::IgnoreMissingNodeModules,
+        compact_yarn_lock,
       )
       .unwrap();
       println!("{}", serde_json::to_string(&vcs_state).unwrap());
@@ -59,6 +65,7 @@ fn main() {
         &VCSState::from_git_hash(start_rev),
         end_rev.as_deref(),
         FailureMode::IgnoreMissingNodeModules,
+        compact_yarn_lock,
       )
       .unwrap();
 
