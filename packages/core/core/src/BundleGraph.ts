@@ -93,6 +93,32 @@ type InternalExportSymbolResolution = InternalSymbolResolution & {
   readonly exportAs: Symbol | string;
 };
 
+export type RuntimeLookupResolution =
+  | {
+      type: 'bundle_group';
+      value: BundleGroup;
+    }
+  | {
+      type: 'asset';
+      value: Asset;
+    };
+
+/**
+ * Answers of the public getReferencedBundle and resolveAsyncDependency, keyed by
+ * the public dependency. Only valid while the graph is not mutated: applyRuntimes
+ * sets it while runtime plugins run and resets it whenever it changes the graph.
+ */
+export type RuntimeLookupMemo = {
+  referencedBundles: Map<
+    unknown,
+    {
+      bundleType: string;
+      bundle: Bundle | null | undefined;
+    }
+  >;
+  syncResolutions: Map<unknown, RuntimeLookupResolution | null>;
+};
+
 type BundleGraphOpts = {
   graph: ContentGraphOpts<BundleGraphNode, BundleGraphEdgeType>;
   bundleContentHashes: Map<string, string>;
@@ -156,6 +182,8 @@ export default class BundleGraph {
   _contentHashVisited: Uint32Array = new Uint32Array(0);
   _contentHashContained: Uint32Array = new Uint32Array(0);
   _contentHashEpoch: number = 0;
+  /** See RuntimeLookupMemo. Null unless bundleGraphDependencyLookupCuts is on. */
+  _runtimeLookupMemo: RuntimeLookupMemo | null = null;
 
   constructor({
     graph,
@@ -838,6 +866,11 @@ export default class BundleGraph {
   }
 
   addAssetToBundle(asset: Asset, bundle: Bundle) {
+    if (getFeatureFlag('bundleGraphDependencyLookupCuts')) {
+      this._addAssetToBundleByNodeId(asset, bundle);
+      return;
+    }
+
     let bundleNodeId = this._graph.getNodeIdByContentKey(bundle.id);
     this._graph.addEdge(
       bundleNodeId,
@@ -885,6 +918,52 @@ export default class BundleGraph {
           .some((node) => node.type === 'bundle')
       ) {
         this._graph.addEdge(
+          bundleNodeId,
+          dependencyNodeId,
+          bundleGraphEdgeTypes.references,
+        );
+      }
+    }
+  }
+
+  /**
+   * The same edges in the same order as addAssetToBundle, but the asset is looked
+   * up once and dependency node ids come from the asset's adjacency list instead of
+   * a content key lookup per dependency.
+   */
+  _addAssetToBundleByNodeId(asset: Asset, bundle: Bundle) {
+    let graph = this._graph;
+    let bundleNodeId = graph.getNodeIdByContentKey(bundle.id);
+    let assetNodeId = graph.getNodeIdByContentKey(asset.id);
+    graph.addEdge(bundleNodeId, assetNodeId, bundleGraphEdgeTypes.contains);
+    graph.addEdge(bundleNodeId, assetNodeId);
+
+    // Same snapshot as getDependencies(asset): the edges added below start at the
+    // bundle, so they do not change the asset's outgoing edges.
+    let dependencyNodeIds = graph.getNodeIdsConnectedFrom(assetNodeId);
+    for (let dependencyNodeId of dependencyNodeIds) {
+      invariant(graph.getNode(dependencyNodeId)?.type === 'dependency');
+      graph.addEdge(
+        bundleNodeId,
+        dependencyNodeId,
+        bundleGraphEdgeTypes.contains,
+      );
+
+      for (let childNodeId of graph.getNodeIdsConnectedFrom(dependencyNodeId)) {
+        if (nullthrows(graph.getNode(childNodeId)).type === 'bundle_group') {
+          graph.addEdge(bundleNodeId, childNodeId, bundleGraphEdgeTypes.bundle);
+        }
+      }
+
+      if (
+        graph
+          .getNodeIdsConnectedFrom(
+            dependencyNodeId,
+            bundleGraphEdgeTypes.references,
+          )
+          .some((id) => nullthrows(graph.getNode(id)).type === 'bundle')
+      ) {
+        graph.addEdge(
           bundleNodeId,
           dependencyNodeId,
           bundleGraphEdgeTypes.references,

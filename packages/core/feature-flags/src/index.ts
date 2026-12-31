@@ -478,6 +478,15 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @since 2026-12-08
    */
   writeZeroCopy: false,
+
+  /**
+   * Reuse node ids in BundleGraph.addAssetToBundle and memoise sync dependency
+   * lookups while runtime plugins run in applyRuntimes.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-31
+   */
+  bundleGraphDependencyLookupCuts: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;

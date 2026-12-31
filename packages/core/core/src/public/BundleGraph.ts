@@ -15,6 +15,7 @@ import type {
 } from '@atlaspack/types';
 import type {Bundle as InternalBundle, AtlaspackOptions} from '../types';
 import type InternalBundleGraph from '../BundleGraph';
+import type {RuntimeLookupMemo, RuntimeLookupResolution} from '../BundleGraph';
 
 import invariant from 'assert';
 import nullthrows from 'nullthrows';
@@ -28,6 +29,7 @@ import Dependency, {
 } from './Dependency';
 import {targetToInternalTarget} from './Target';
 import {fromInternalSourceLocation} from '../utils';
+import {Priority} from '../types';
 import BundleGroup, {bundleGroupToInternalBundleGroup} from './BundleGroup';
 
 // Friendly access for other modules within this package that need access
@@ -144,10 +146,16 @@ export default class BundleGraph<TBundle extends IBundle>
       }
     | null
     | undefined {
-    let resolved = this.#graph.resolveAsyncDependency(
-      dependencyToInternalDependency(dependency),
-      bundle && bundleToInternalBundle(bundle),
-    );
+    let resolved;
+    let memo = this.#graph._runtimeLookupMemo;
+    if (memo != null) {
+      resolved = this.#resolveAsyncDependencyMemoised(memo, dependency, bundle);
+    } else {
+      resolved = this.#graph.resolveAsyncDependency(
+        dependencyToInternalDependency(dependency),
+        bundle && bundleToInternalBundle(bundle),
+      );
+    }
 
     if (resolved == null) {
       return;
@@ -168,14 +176,67 @@ export default class BundleGraph<TBundle extends IBundle>
     dependency: IDependency,
     bundle: IBundle,
   ): TBundle | null | undefined {
-    let result = this.#graph.getReferencedBundle(
-      dependencyToInternalDependency(dependency),
-      bundleToInternalBundle(bundle),
-    );
+    let result;
+    let memo = this.#graph._runtimeLookupMemo;
+    if (memo != null) {
+      result = this.#getReferencedBundleMemoised(memo, dependency, bundle);
+    } else {
+      result = this.#graph.getReferencedBundle(
+        dependencyToInternalDependency(dependency),
+        bundleToInternalBundle(bundle),
+      );
+    }
 
     if (result != null) {
       return this.#createBundle(result, this.#graph, this.#options);
     }
+  }
+
+  // The memo is keyed by the public dependency, which is unique per internal
+  // dependency. The internal getReferencedBundle only reads the source bundle's
+  // type, so a cached answer is reused for source bundles of the same type.
+  #getReferencedBundleMemoised(
+    memo: RuntimeLookupMemo,
+    dependency: IDependency,
+    bundle: IBundle,
+  ): InternalBundle | null | undefined {
+    let bundleType = bundle.type;
+    let cached = memo.referencedBundles.get(dependency);
+    if (cached != null && cached.bundleType === bundleType) {
+      return cached.bundle;
+    }
+
+    let result = this.#graph.getReferencedBundle(
+      dependencyToInternalDependency(dependency),
+      bundleToInternalBundle(bundle),
+    );
+    if (cached == null) {
+      memo.referencedBundles.set(dependency, {bundleType, bundle: result});
+    }
+    return result;
+  }
+
+  // Only sync dependencies are cached: they cannot have internal_async edges, so
+  // the internal resolveAsyncDependency does not depend on the bundle for them.
+  #resolveAsyncDependencyMemoised(
+    memo: RuntimeLookupMemo,
+    dependency: IDependency,
+    bundle?: IBundle | null,
+  ): RuntimeLookupResolution | null | undefined {
+    let cached = memo.syncResolutions.get(dependency);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    let internalDependency = dependencyToInternalDependency(dependency);
+    let resolved = this.#graph.resolveAsyncDependency(
+      internalDependency,
+      bundle && bundleToInternalBundle(bundle),
+    );
+    if (internalDependency.priority === Priority.sync) {
+      memo.syncResolutions.set(dependency, resolved ?? null);
+    }
+    return resolved;
   }
 
   getDependencies(asset: IAsset): Array<IDependency> {
