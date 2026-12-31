@@ -1,5 +1,6 @@
 import assert from 'assert';
 import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
+import SourceMap from '@atlaspack/source-map';
 
 const CONFIG = Symbol.for('parcel-plugin-config');
 
@@ -161,6 +162,148 @@ describe('InlineRequires', () => {
         assert.deepEqual(ids, []);
         assert.equal(cacheKey, empty.cacheKey);
       }
+    });
+  });
+
+  describe('optimize with optimizerNativeHandoff', () => {
+    let nativeMaps = 0;
+    let fromNativeInstance = SourceMap.fromNativeInstance;
+    beforeEach(() => {
+      nativeMaps = 0;
+      SourceMap.fromNativeInstance = (...args) => {
+        nativeMaps++;
+        return fromNativeInstance(...args);
+      };
+    });
+
+    afterEach(() => {
+      SourceMap.fromNativeInstance = fromNativeInstance;
+    });
+
+    const code = [
+      "const fs = require('fs');",
+      "const path = require('path');",
+      "const kept = require('kept');",
+      'function main(é) {',
+      "  return [fs.readFile('./x'), path.join('a', '\u{1F600}'), kept, é];",
+      '}',
+      'module.exports = main;',
+      '',
+    ].join('\n');
+
+    function originalMap() {
+      let map = new SourceMap('/root');
+      map.addVLQMap({
+        version: 3,
+        sources: ['/root/src/a.js', 'src/b.js'],
+        sourcesContent: ['original a', null],
+        names: ['fs', 'path', 'main', 'kept'],
+        mappings: 'AAAAA;AACAC;AACAC,CAACC;ACFD;AACA;AACA;AACA',
+      } as any);
+      return map;
+    }
+
+    async function run(
+      flags: {optimizerNativeHandoff: boolean; sourceMapNameIndex: boolean},
+      opts: {sourceMap: boolean; withOriginal: boolean; ids: Set<string>},
+    ) {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, ...flags});
+      let optimizer = loadOptimizer();
+      let warnings: Array<unknown> = [];
+      let outputs = [];
+      // Two bundles with the same config, as a worker sees them.
+      for (let i = 0; i < 2; i++) {
+        let result = await optimizer.optimize({
+          bundle: {
+            name: `bundle${i}.js`,
+            env: {shouldOptimize: true, sourceMap: opts.sourceMap},
+          },
+          contents: Buffer.from(code),
+          map: opts.withOriginal ? originalMap() : null,
+          logger: {warn: (w: unknown) => warnings.push(w)},
+          bundleConfig: {assetPublicIdsWithSideEffects: opts.ids},
+          options: {projectRoot: '/root'},
+        });
+        outputs.push({
+          contents: result.contents,
+          map:
+            result.map == null
+              ? null
+              : {
+                  buffer: result.map.toBuffer(),
+                  json: await result.map.stringify({}),
+                  names: result.map.getNames(),
+                },
+        });
+      }
+      assert.deepEqual(warnings, []);
+      return outputs;
+    }
+
+    for (let sourceMapNameIndex of [false, true]) {
+      for (let sourceMap of [false, true]) {
+        for (let withOriginal of [false, true]) {
+          it(`gives the same code and map as the default path (sourceMapNameIndex: ${String(sourceMapNameIndex)}, sourceMap: ${String(sourceMap)}, original map: ${String(withOriginal)})`, async () => {
+            let ids = new Set(['kept']);
+            let opts = {sourceMap, withOriginal, ids};
+            let off = await run(
+              {optimizerNativeHandoff: false, sourceMapNameIndex},
+              opts,
+            );
+            assert.equal(nativeMaps, 0);
+            let on = await run(
+              {optimizerNativeHandoff: true, sourceMapNameIndex},
+              opts,
+            );
+            // Both bundles got the map built natively, rather than the fallback.
+            assert.equal(nativeMaps, sourceMap ? 2 : 0);
+
+            assert.match(off[0].contents, /require\('kept'\)/);
+            assert.doesNotMatch(off[0].contents, /require\('fs'\);/);
+            for (let i = 0; i < 2; i++) {
+              assert.equal(on[i].contents, off[i].contents);
+              assert.equal(on[i].map == null, !sourceMap);
+              if (sourceMap) {
+                assert(on[i].map?.buffer.equals(off[i].map?.buffer));
+                assert.deepEqual(on[i].map?.json, off[i].map?.json);
+                assert.deepEqual(on[i].map?.names, off[i].map?.names);
+              }
+            }
+          });
+        }
+      }
+    }
+
+    it('builds the native ignore set again for a different id set', async () => {
+      let opts = {sourceMap: false, withOriginal: false};
+      let flags = {optimizerNativeHandoff: true, sourceMapNameIndex: true};
+      let optimizer = loadOptimizer();
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS, ...flags});
+      let optimize = (ids: Set<string>) =>
+        optimizer.optimize({
+          bundle: {name: 'b.js', env: {shouldOptimize: true, sourceMap: false}},
+          contents: Buffer.from(code),
+          map: null,
+          logger: {warn: () => assert.fail('warned')},
+          bundleConfig: {assetPublicIdsWithSideEffects: ids},
+          options: {projectRoot: '/root'},
+        });
+      let kept = (await optimize(new Set(['kept']))).contents;
+      let none = (await optimize(new Set())).contents;
+      let fs = (await optimize(new Set(['fs']))).contents;
+      assert.match(kept, /require\('kept'\);/);
+      assert.doesNotMatch(none, /require\('kept'\);/);
+      assert.match(fs, /require\('fs'\);/);
+      assert.doesNotMatch(fs, /require\('kept'\);/);
+      assert.equal(
+        kept,
+        (
+          await run(
+            {...flags, optimizerNativeHandoff: false},
+            {...opts, ids: new Set(['kept'])},
+          )
+        )[0].contents,
+      );
     });
   });
 });

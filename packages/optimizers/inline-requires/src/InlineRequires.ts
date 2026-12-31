@@ -1,6 +1,11 @@
 import {Optimizer} from '@atlaspack/plugin';
 import {getFeatureFlag} from '@atlaspack/feature-flags';
-import {hashString, runInlineRequiresOptimizerAsync} from '@atlaspack/rust';
+import {
+  hashString,
+  InlineRequiresIgnoreSet,
+  runInlineRequiresOptimizerAsync,
+  runInlineRequiresOptimizerWithIgnoreSetAsync,
+} from '@atlaspack/rust';
 import nullthrows from 'nullthrows';
 import SourceMap from '@atlaspack/source-map';
 import type {BundleGraph, NamedBundle, PluginTracer} from '@atlaspack/types';
@@ -11,6 +16,20 @@ let assetPublicIdsWithSideEffects: Set<string> | null = null;
 // side-effecting asset) is serialized for every bundle to compute its cache key.
 // Hashed from the Set the first time a bundle needs it.
 let assetPublicIdsWithSideEffectsKey: string | null = null;
+
+// The native copy of assetPublicIdsWithSideEffects, built from the Set it was made for.
+// Used with the optimizerNativeHandoff feature flag.
+let ignoreSet: {
+  ids: Set<string>;
+  native: InlineRequiresIgnoreSet;
+} | null = null;
+
+function getIgnoreSet(ids: Set<string>): InlineRequiresIgnoreSet {
+  if (ignoreSet === null || ignoreSet.ids !== ids) {
+    ignoreSet = {ids, native: new InlineRequiresIgnoreSet(Array.from(ids))};
+  }
+  return ignoreSet.native;
+}
 
 type BundleConfig = {
   assetPublicIdsWithSideEffects: Set<string>;
@@ -106,6 +125,41 @@ module.exports = new Optimizer<never, BundleConfig>({
     options,
   }) {
     if (!bundle.env.shouldOptimize) {
+      return {contents, map: originalMap};
+    }
+
+    if (getFeatureFlag('optimizerNativeHandoff')) {
+      try {
+        let sourceMap = null;
+        const result = await runInlineRequiresOptimizerWithIgnoreSetAsync(
+          contents.toString(),
+          !!bundle.env.sourceMap,
+          getIgnoreSet(bundleConfig.assetPublicIdsWithSideEffects),
+          options.projectRoot,
+          getFeatureFlag('sourceMapNameIndex'),
+        );
+
+        const {sourceMapInstance, sourceMap: sourceMapResult} = result;
+        if (sourceMapInstance != null) {
+          sourceMap = SourceMap.fromNativeInstance(
+            options.projectRoot,
+            sourceMapInstance,
+          );
+        } else if (sourceMapResult != null) {
+          sourceMap = new SourceMap(options.projectRoot);
+          sourceMap.addVLQMap(JSON.parse(sourceMapResult));
+        }
+        if (sourceMap != null && originalMap) {
+          sourceMap.extends(originalMap);
+        }
+        return {contents: result.code, map: sourceMap};
+      } catch (err: any) {
+        logger.warn({
+          origin: 'atlaspack-optimizer-experimental-inline-requires',
+          message: `Unable to optimise requires for ${bundle.name}: ${err.message}`,
+          stack: err.stack,
+        });
+      }
       return {contents, map: originalMap};
     }
 

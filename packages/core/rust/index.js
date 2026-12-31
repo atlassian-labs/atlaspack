@@ -342,6 +342,7 @@ const {
   hashString,
   initializeMonitoring,
   initTracingSubscriber,
+  InlineRequiresIgnoreSet,
   Lmdb,
   LmdbJsLite,
   newNodejsWorker,
@@ -351,9 +352,11 @@ const {
   Resolver,
   runInlineRequiresOptimizer,
   runInlineRequiresOptimizerAsync,
+  runInlineRequiresOptimizerWithIgnoreSetAsync,
   sampleNativeMemory,
   setAllEnvironments,
   SourceMap,
+  sourceMapFromVlqJsonAsync,
   transform,
   transformAsync
 } = nativeBinding
@@ -389,6 +392,7 @@ module.exports.hashBuffer = hashBuffer
 module.exports.hashString = hashString
 module.exports.initializeMonitoring = initializeMonitoring
 module.exports.initTracingSubscriber = initTracingSubscriber
+module.exports.InlineRequiresIgnoreSet = InlineRequiresIgnoreSet
 module.exports.Lmdb = Lmdb
 module.exports.LmdbJsLite = LmdbJsLite
 module.exports.newNodejsWorker = newNodejsWorker
@@ -398,8 +402,10 @@ module.exports.resetMemoryTracking = resetMemoryTracking
 module.exports.Resolver = Resolver
 module.exports.runInlineRequiresOptimizer = runInlineRequiresOptimizer
 module.exports.runInlineRequiresOptimizerAsync = runInlineRequiresOptimizerAsync
+module.exports.runInlineRequiresOptimizerWithIgnoreSetAsync = runInlineRequiresOptimizerWithIgnoreSetAsync
 module.exports.sampleNativeMemory = sampleNativeMemory
 module.exports.setAllEnvironments = setAllEnvironments
 module.exports.SourceMap = SourceMap
+module.exports.sourceMapFromVlqJsonAsync = sourceMapFromVlqJsonAsync
 module.exports.transform = transform
 module.exports.transformAsync = transformAsync

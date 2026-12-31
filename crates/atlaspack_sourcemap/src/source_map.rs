@@ -854,6 +854,86 @@ impl SourceMap {
     Ok(sm)
   }
 
+  /// Builds a map from VLQ source map JSON the way the JS `addVLQMap(JSON.parse(json))` path
+  /// does on a new map, without the JSON round trip through JS.
+  ///
+  /// Returns `Ok(None)` when the JSON is not in the shape that path accepts unchanged (invalid
+  /// JSON, a missing or non-string `mappings`, `null` or non-string entries in `sources` or
+  /// `names`, a `sourcesContent` that is not an array of strings and nulls, duplicate keys). The
+  /// caller then takes the JS path, so those inputs keep its behaviour and errors. Errors from
+  /// adding the mappings are returned as they are, as `addVLQMap` would throw them.
+  ///
+  /// JS defaults that this mirrors: a missing `sources` or `names` is empty; a missing or `null`
+  /// `sourcesContent` is an empty string per source; a `null` or empty content is an empty
+  /// string; a shorter `sourcesContent` is not padded.
+  pub fn from_vlq_json_like_js(
+    project_root: &Path,
+    input: &str,
+    name_index: bool,
+  ) -> Result<Option<Self>, SourceMapError> {
+    fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+    where
+      D: serde::Deserializer<'de>,
+      T: SerdeDeserialize<'de>,
+    {
+      T::deserialize(deserializer).map(Some)
+    }
+
+    // Borrows from the input where the string has no escapes. A `Cow<str>` nested in an
+    // `Option` or `Vec` is always copied by serde, this newtype is not.
+    #[derive(serde::Deserialize)]
+    #[serde(transparent)]
+    struct Str<'a>(#[serde(borrow)] Cow<'a, str>);
+
+    impl AsRef<str> for Str<'_> {
+      fn as_ref(&self) -> &str {
+        &self.0
+      }
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct JSONVLQMap<'a> {
+      #[serde(borrow, default, deserialize_with = "present")]
+      mappings: Option<Option<Str<'a>>>,
+      #[serde(borrow, default, deserialize_with = "present")]
+      sources: Option<Option<Vec<Str<'a>>>>,
+      #[serde(borrow, default)]
+      sources_content: Option<Vec<Option<Str<'a>>>>,
+      #[serde(borrow, default, deserialize_with = "present")]
+      names: Option<Option<Vec<Str<'a>>>>,
+    }
+
+    let Ok(json) = serde_json::from_str::<JSONVLQMap>(input) else {
+      return Ok(None);
+    };
+    let Some(Some(mappings)) = json.mappings else {
+      return Ok(None);
+    };
+    let sources = match json.sources {
+      None => Vec::new(),
+      Some(Some(sources)) => sources,
+      Some(None) => return Ok(None),
+    };
+    let names = match json.names {
+      None => Vec::new(),
+      Some(Some(names)) => names,
+      Some(None) => return Ok(None),
+    };
+    let sources_content: Vec<Str> = match json.sources_content {
+      None => sources.iter().map(|_| Str(Cow::Borrowed(""))).collect(),
+      Some(contents) => contents
+        .into_iter()
+        .map(|content| content.unwrap_or(Str(Cow::Borrowed(""))))
+        .collect(),
+    };
+
+    let mut sm = Self::new(project_root);
+    sm.set_name_index(name_index);
+    sm.add_vlq_map(mappings.0.as_bytes(), sources, sources_content, names, 0, 0)?;
+    Ok(Some(sm))
+  }
+
   pub fn to_json(&mut self, source_root: Option<&str>) -> Result<String, SourceMapError> {
     let mut vlq_output: Vec<u8> = Vec::new();
     self.write_vlq(&mut vlq_output)?;
@@ -1588,5 +1668,139 @@ mod tests {
         sources: vec![String::from("index.js")],
       },
     )
+  }
+}
+
+#[cfg(test)]
+mod from_vlq_json_like_js_tests {
+  use super::*;
+
+  fn build(json: &str, name_index: bool) -> Option<SourceMap> {
+    SourceMap::from_vlq_json_like_js(Path::new("/root"), json, name_index).unwrap()
+  }
+
+  fn via_arrays(
+    mappings: &str,
+    sources: Vec<&str>,
+    sources_content: Vec<&str>,
+    names: Vec<&str>,
+    name_index: bool,
+  ) -> SourceMap {
+    let mut sm = SourceMap::new(Path::new("/root"));
+    sm.set_name_index(name_index);
+    sm.add_vlq_map(mappings.as_bytes(), sources, sources_content, names, 0, 0)
+      .unwrap();
+    sm
+  }
+
+  fn same(mut a: SourceMap, mut b: SourceMap) {
+    assert_eq!(a.to_json(None).unwrap(), b.to_json(None).unwrap());
+    assert_eq!(a.to_buffer_vec().unwrap(), b.to_buffer_vec().unwrap());
+  }
+
+  #[test]
+  fn matches_add_vlq_map_on_a_new_map() {
+    for name_index in [false, true] {
+      let json = r#"{"version":3,"sources":["a.js","b\u00e9.js","a.js"],"sourcesContent":["x\n\"y\"",null,""],"names":["foo","bar","foo","\ud83d\ude00"],"mappings":"AAAAA,CAACC;AAAAC,EAACC;ACAA"}"#;
+      same(
+        build(json, name_index).unwrap(),
+        via_arrays(
+          "AAAAA,CAACC;AAAAC,EAACC;ACAA",
+          vec!["a.js", "b\u{e9}.js", "a.js"],
+          vec!["x\n\"y\"", "", ""],
+          vec!["foo", "bar", "foo", "\u{1F600}"],
+          name_index,
+        ),
+      );
+    }
+  }
+
+  #[test]
+  fn mirrors_the_js_defaults() {
+    // No sourcesContent: one empty string per source.
+    same(
+      build(
+        r#"{"sources":["a.js","b.js"],"names":[],"mappings":"AAAA;ACAA"}"#,
+        true,
+      )
+      .unwrap(),
+      via_arrays(
+        "AAAA;ACAA",
+        vec!["a.js", "b.js"],
+        vec!["", ""],
+        vec![],
+        true,
+      ),
+    );
+    // null sourcesContent is the same as none.
+    same(
+      build(
+        r#"{"sources":["a.js","b.js"],"sourcesContent":null,"names":[],"mappings":"AAAA;ACAA"}"#,
+        true,
+      )
+      .unwrap(),
+      via_arrays(
+        "AAAA;ACAA",
+        vec!["a.js", "b.js"],
+        vec!["", ""],
+        vec![],
+        true,
+      ),
+    );
+    // A shorter sourcesContent is not padded.
+    same(
+      build(
+        r#"{"sources":["a.js","b.js"],"sourcesContent":["c"],"names":[],"mappings":"AAAA;ACAA"}"#,
+        true,
+      )
+      .unwrap(),
+      via_arrays("AAAA;ACAA", vec!["a.js", "b.js"], vec!["c"], vec![], true),
+    );
+    // Missing sources and names are empty.
+    same(
+      build(r#"{"mappings":"A,C;E"}"#, false).unwrap(),
+      via_arrays("A,C;E", vec![], vec![], vec![], false),
+    );
+  }
+
+  #[test]
+  fn declines_what_the_js_path_would_treat_differently() {
+    for json in [
+      "",
+      "not json",
+      "[]",
+      r#"{"sources":[]}"#,
+      r#"{"mappings":null}"#,
+      r#"{"mappings":1}"#,
+      r#"{"mappings":"","sources":null}"#,
+      r#"{"mappings":"","names":null}"#,
+      r#"{"mappings":"","sources":[null]}"#,
+      r#"{"mappings":"","sources":[1]}"#,
+      r#"{"mappings":"","names":[null]}"#,
+      r#"{"mappings":"","sourcesContent":false}"#,
+      r#"{"mappings":"","sourcesContent":"x"}"#,
+      r#"{"mappings":"","sourcesContent":[1]}"#,
+      r#"{"mappings":"","mappings":""}"#,
+      r#"{"mappings":"","names":["\ud800"]}"#,
+    ] {
+      assert!(
+        SourceMap::from_vlq_json_like_js(Path::new("/root"), json, true)
+          .unwrap()
+          .is_none(),
+        "{json}"
+      );
+    }
+  }
+
+  #[test]
+  fn returns_mapping_errors() {
+    assert!(
+      SourceMap::from_vlq_json_like_js(
+        Path::new("/root"),
+        r#"{"mappings":"AAAA","sources":[]}"#,
+        true
+      )
+      .is_err()
+    );
   }
 }

@@ -5,6 +5,7 @@ import {blobToString, stripAnsi} from '@atlaspack/utils';
 import SourceMap from '@atlaspack/source-map';
 import ThrowableDiagnostic, {escapeMarkdown} from '@atlaspack/diagnostic';
 import path from 'path';
+import {getFeatureFlag} from '@atlaspack/feature-flags';
 
 export default new Optimizer({
   async loadConfig({config, options}) {
@@ -111,8 +112,16 @@ export default new Optimizer({
     let minifiedContents: string = nullthrows(result.code);
     let resultMap = result.map;
     if (resultMap) {
-      sourceMap = new SourceMap(options.projectRoot);
-      sourceMap.addVLQMap(JSON.parse(resultMap));
+      if (getFeatureFlag('optimizerNativeHandoff')) {
+        sourceMap = await SourceMap.fromVLQJSONAsync(
+          options.projectRoot,
+          resultMap,
+        );
+      }
+      if (sourceMap == null) {
+        sourceMap = new SourceMap(options.projectRoot);
+        sourceMap.addVLQMap(JSON.parse(resultMap));
+      }
       if (originalMap) {
         sourceMap.extends(originalMap);
       }
