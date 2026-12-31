@@ -478,6 +478,14 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @since 2026-12-08
    */
   writeZeroCopy: false,
+
+  /**
+   * Bundle writes read cache blobs into reused buffers, one at a time, while under a byte budget.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-31
+   */
+  writeReuseBlobBuffers: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;

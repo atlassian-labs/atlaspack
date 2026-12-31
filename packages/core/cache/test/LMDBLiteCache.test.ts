@@ -39,6 +39,37 @@ describe('LMDBLiteCache', () => {
     assert.equal(result.value, 42);
   });
 
+  it('can read blobs into a buffer', async () => {
+    cache = new LMDBLiteCache(path.join(cacheDir, 'read_into_test'));
+    await cache.ensure();
+    const contents = Buffer.alloc(100_000);
+    for (let i = 0; i < contents.length; i++) contents[i] = (i * 31) % 251;
+    await cache.setBlob('key', contents);
+    await cache.setBlob('empty', Buffer.alloc(0));
+
+    assert.equal(cache.getBlobSize('key'), contents.length);
+    assert.equal(cache.getBlobSize('empty'), 0);
+    assert.equal(cache.getBlobSize('missing'), null);
+
+    const target = Buffer.alloc(150_000, 7);
+    assert.equal(cache.getBlobInto('key', target), contents.length);
+    assert(target.subarray(0, contents.length).equals(contents));
+    assert(target.subarray(contents.length).every((b: number) => b === 7));
+    assert(
+      target.subarray(0, contents.length).equals(cache.getBlobSync('key')),
+    );
+    assert.equal(cache.getBlobInto('empty', target), 0);
+
+    assert.throws(
+      () => cache.getBlobInto('key', Buffer.alloc(10)),
+      /smaller than the entry/,
+    );
+    assert.throws(
+      () => cache.getBlobInto('missing', target),
+      /Key missing not found in cache/,
+    );
+  });
+
   it('can iterate over keys', async () => {
     cache = new LMDBLiteCache(path.join(cacheDir, 'keys_test'));
     await cache.ensure();

@@ -206,6 +206,14 @@ export class Lmdb {
   hasSync(key: string): boolean;
   keysSync(skip: number, limit: number): Array<string>;
   getSync(key: string): Buffer | null;
+  /** The decompressed size of an entry, or null when the key is missing. */
+  getSizeSync(key: string): number | null;
+  /**
+   * Decompresses an entry into the start of `target`, which must be at least
+   * the entry's size (see `getSizeSync`). Returns the size, or null when the
+   * key is missing. Unlike `getSync`, this allocates no buffer.
+   */
+  getIntoSync(key: string, target: Buffer): number | null;
   getManySync(keys: Array<string>): Array<Buffer | undefined | null>;
   putMany(entries: Array<Entry>): Promise<void>;
   put(key: string, data: Buffer): Promise<void>;

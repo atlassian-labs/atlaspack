@@ -42,6 +42,7 @@ import {requestTypes} from '../RequestTracker';
 import {getFeatureFlag} from '@atlaspack/feature-flags';
 import {fromEnvironmentId} from '../EnvironmentManager';
 import SourceMap, {decodeVLQ, encodeVLQ} from '@atlaspack/source-map';
+import {canReadBlobInto, getWriteByteBudget} from './WriteByteBudget';
 
 const HASH_REF_PREFIX_LEN = HASH_REF_PREFIX.length;
 const BOUNDARY_LENGTH = HASH_REF_PREFIX.length + 32 - 1;
@@ -144,21 +145,33 @@ async function run({input, options, api}) {
       : {
           mode: (await inputFS.stat(mainEntry.filePath)).mode,
         };
-  let contentStream: Readable;
+  // With writeReuseBlobBuffers, cache blobs are read just before they are
+  // written, only while the byte budget has room, and into reused buffers.
+  let budget = getFeatureFlag('writeReuseBlobBuffers')
+    ? getWriteByteBudget()
+    : null;
+  let useBlob = <T>(key: string, write: (blob: Buffer) => Promise<T>) => {
+    let cache = options.cache;
+    return canReadBlobInto(cache)
+      ? nullthrows(budget).useBlob(cache, key, write)
+      : nullthrows(budget).use(() => cache.getBlob(key), write);
+  };
+  let size = 0;
+  let tapSize = (stream: Readable): Readable =>
+    stream.pipe(
+      // @ts-expect-error TS2554
+      new TapStream((buf: Buffer) => {
+        size += buf.length;
+      }),
+    );
+  let contentStream: Readable | null = null;
   if (info.isLargeBlob) {
-    contentStream = options.cache.getStream(cacheKeys.content);
-  } else {
-    contentStream = blobToStream(
-      await options.cache.getBlob(cacheKeys.content),
+    contentStream = tapSize(options.cache.getStream(cacheKeys.content));
+  } else if (budget == null) {
+    contentStream = tapSize(
+      blobToStream(await options.cache.getBlob(cacheKeys.content)),
     );
   }
-  let size = 0;
-  contentStream = contentStream.pipe(
-    // @ts-expect-error TS2554
-    new TapStream((buf: Buffer) => {
-      size += buf.length;
-    }),
-  );
 
   let configResult = nullthrows(
     // @ts-expect-error TS2347
@@ -174,47 +187,62 @@ async function run({input, options, api}) {
   const bundleReplacements = getFeatureFlag('fixSourceMapHashRefs')
     ? []
     : undefined;
-  await writeFiles(
-    contentStream,
-    info,
-    hashRefToNameHash,
-    options,
-    config,
-    outputFS,
-    filePath,
-    writeOptions,
-    devDeps,
-    api,
-    bundleReplacements,
-  );
-
-  const hasSourceMap = await options.cache.has(mapKey);
-  if (mapKey && env.sourceMap && !env.sourceMap.inline && hasSourceMap) {
-    const mapEntry = await options.cache.getBlob(mapKey);
-    let mapStream: Readable;
-    if (
-      getFeatureFlag('fixSourceMapHashRefs') &&
-      bundleReplacements &&
-      bundleReplacements.length > 0
-    ) {
-      mapStream = blobToStream(mapEntry).pipe(
-        new SourceMapHashRefRewriteStream(bundleReplacements),
-      );
-    } else {
-      mapStream = blobToStream(mapEntry);
-    }
-    await writeFiles(
-      mapStream,
+  let writeContent = (stream: Readable) =>
+    writeFiles(
+      stream,
       info,
       hashRefToNameHash,
       options,
       config,
       outputFS,
-      toProjectPathUnsafe(fromProjectPathRelative(filePath) + '.map'),
+      filePath,
       writeOptions,
       devDeps,
       api,
+      bundleReplacements,
     );
+  if (contentStream != null) {
+    await writeContent(contentStream);
+  } else {
+    await useBlob(cacheKeys.content, (blob) =>
+      writeContent(tapSize(blobToStream(blob))),
+    );
+  }
+
+  const hasSourceMap = await options.cache.has(mapKey);
+  if (mapKey && env.sourceMap && !env.sourceMap.inline && hasSourceMap) {
+    let writeSourceMap = (mapEntry: Buffer) => {
+      let mapStream: Readable;
+      if (
+        getFeatureFlag('fixSourceMapHashRefs') &&
+        bundleReplacements &&
+        bundleReplacements.length > 0
+      ) {
+        mapStream = blobToStream(mapEntry).pipe(
+          new SourceMapHashRefRewriteStream(bundleReplacements),
+        );
+      } else {
+        mapStream = blobToStream(mapEntry);
+      }
+      return writeFiles(
+        mapStream,
+        info,
+        hashRefToNameHash,
+        options,
+        config,
+        outputFS,
+        toProjectPathUnsafe(fromProjectPathRelative(filePath) + '.map'),
+        writeOptions,
+        devDeps,
+        api,
+      );
+    };
+    if (budget != null) {
+      await useBlob(mapKey, writeSourceMap);
+    } else {
+      const mapEntry = await options.cache.getBlob(mapKey);
+      await writeSourceMap(mapEntry);
+    }
   }
 
   let res = {

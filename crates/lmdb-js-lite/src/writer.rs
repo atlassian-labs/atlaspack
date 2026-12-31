@@ -416,6 +416,49 @@ impl DatabaseWriter {
     }
   }
 
+  /// The decompressed size of an entry, read from its size prefix
+  pub fn get_size(&self, txn: &RoTxn, key: &str) -> Result<Option<usize>> {
+    if let Some(result) = self.database.get(txn, key)? {
+      let (size, _) = lz4_flex::block::uncompressed_size(result)?;
+      Ok(Some(size))
+    } else {
+      Ok(None)
+    }
+  }
+
+  /// Read an entry and decompress it into the start of `output`, which must
+  /// be at least the entry's size. Returns the size.
+  pub fn get_into(&self, txn: &RoTxn, key: &str, output: &mut [u8]) -> Result<Option<usize>> {
+    if let Some(result) = self.database.get(txn, key)? {
+      let (size, compressed) = lz4_flex::block::uncompressed_size(result)?;
+      if output.len() < size {
+        return Err(
+          std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+              "Output of {} bytes is smaller than the entry ({size} bytes)",
+              output.len()
+            ),
+          )
+          .into(),
+        );
+      }
+      let written = lz4_flex::block::decompress_into(compressed, &mut output[..size])?;
+      if written != size {
+        return Err(
+          std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Decompressed {written} bytes, expected {size}"),
+          )
+          .into(),
+        );
+      }
+      Ok(Some(size))
+    } else {
+      Ok(None)
+    }
+  }
+
   /// Compress an entry and store it
   pub fn put(&self, txn: &mut RwTxn, key: &str, data: &[u8]) -> Result<()> {
     let compressed_data = lz4_flex::block::compress_prepend_size(data);
@@ -498,6 +541,52 @@ mod tests {
     let read_txn = writer.environment.read_txn().unwrap();
     let value = writer.get(&read_txn, "other-key").unwrap();
     assert_eq!(&value, &None);
+  }
+
+  #[test]
+  fn database_writer_can_read_into_a_buffer() {
+    let db_path = temp_dir()
+      .join("lmdb-js-lite")
+      .join(random())
+      .join("lmdb-cache-tests.db");
+    let _ = std::fs::remove_dir_all(&db_path);
+
+    let options = LMDBOptions {
+      path: db_path.to_str().unwrap().to_string(),
+      async_writes: false,
+      map_size: None,
+    };
+
+    let writer = DatabaseWriter::new(&options).unwrap();
+    let data: Vec<u8> = (0..10_000).map(|i| (i % 7) as u8).collect();
+    let mut write_txn = writer.environment.write_txn().unwrap();
+    writer.put(&mut write_txn, "key", &data).unwrap();
+    writer.put(&mut write_txn, "empty", &[]).unwrap();
+    write_txn.commit().unwrap();
+
+    let read_txn = writer.environment.read_txn().unwrap();
+    assert_eq!(writer.get_size(&read_txn, "key").unwrap(), Some(10_000));
+    assert_eq!(writer.get_size(&read_txn, "empty").unwrap(), Some(0));
+    assert_eq!(writer.get_size(&read_txn, "other-key").unwrap(), None);
+
+    let mut output = vec![255u8; 12_000];
+    let size = writer.get_into(&read_txn, "key", &mut output).unwrap();
+    assert_eq!(size, Some(10_000));
+    assert_eq!(&output[..10_000], &data[..]);
+    assert!(output[10_000..].iter().all(|b| *b == 255));
+    assert_eq!(
+      writer.get_into(&read_txn, "empty", &mut output).unwrap(),
+      Some(0)
+    );
+    assert_eq!(
+      writer
+        .get_into(&read_txn, "other-key", &mut output)
+        .unwrap(),
+      None
+    );
+
+    let mut small = vec![0u8; 100];
+    assert!(writer.get_into(&read_txn, "key", &mut small).is_err());
   }
 
   #[test]
