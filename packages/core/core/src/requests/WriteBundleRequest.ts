@@ -214,6 +214,11 @@ async function run({input, options, api}) {
       writeOptions,
       devDeps,
       api,
+      undefined,
+      bundleReplacements == null &&
+        getFeatureFlag('writeSourceMapHashRefOffsets')
+        ? info.mapHashRefOffsets
+        : undefined,
     );
   }
 
@@ -521,6 +526,7 @@ async function writeFiles(
   devDeps: Map<string, string>,
   api: RunAPI<PackagedBundleInfo>,
   bundleReplacements?: HashRefReplacement[],
+  hashRefOffsets?: ReadonlyArray<number>,
 ) {
   let compressors = await config.getCompressors(
     fromProjectPathRelative(filePath),
@@ -528,7 +534,9 @@ async function writeFiles(
   let fullPath = fromProjectPath(options.projectRoot, filePath);
 
   let stream = info.hashReferences.length
-    ? inputStream.pipe(replaceStream(hashRefToNameHash, bundleReplacements))
+    ? inputStream.pipe(
+        replaceStream(hashRefToNameHash, bundleReplacements, hashRefOffsets),
+      )
     : inputStream;
 
   let promises: Array<Promise<undefined>> = [];
@@ -633,6 +641,18 @@ function advanceLineColumn(
   return {line, column};
 }
 
+export function getHashRefOffsets(buffer: Buffer): Array<number> | undefined {
+  let offsets: Array<number> = [];
+  let match = buffer.indexOf(HASH_REF_PREFIX);
+  while (match !== -1) {
+    // Keep per-bundle cache metadata bounded for maps with many references.
+    if (offsets.length === 128) return;
+    offsets.push(match);
+    match = buffer.indexOf(HASH_REF_PREFIX, match + HASH_REF_PLACEHOLDER_LEN);
+  }
+  return offsets;
+}
+
 // Replaces the hash references in a stream that arrived as a single chunk. The
 // output is returned as slices of the chunk and the replacement strings, so no
 // byte is copied. Returns null when the output would be shorter than the
@@ -641,12 +661,17 @@ function advanceLineColumn(
 function replaceHashRefsInBuffer(
   buf: Buffer,
   hashRefToNameHash: Map<string, string>,
+  hashRefOffsets?: ReadonlyArray<number>,
 ): Array<Buffer> | null {
   let parts: Array<Buffer> = [];
   let length = 0;
   let lastMatchI = 0;
+  let offsetIndex = 0;
   while (lastMatchI < buf.byteLength) {
-    let matchI = buf.indexOf(HASH_REF_PREFIX, lastMatchI);
+    let matchI =
+      hashRefOffsets == null
+        ? buf.indexOf(HASH_REF_PREFIX, lastMatchI)
+        : (hashRefOffsets[offsetIndex++] ?? -1);
     if (matchI === -1) {
       parts.push(buf.subarray(lastMatchI));
       length += buf.byteLength - lastMatchI;
@@ -669,9 +694,14 @@ function replaceHashRefsInBuffer(
 export function replaceStream(
   hashRefToNameHash: Map<string, string>,
   replacements?: HashRefReplacement[],
+  hashRefOffsets?: ReadonlyArray<number>,
 ): Transform {
   if (getFeatureFlag('writeZeroCopy')) {
-    return replaceStreamZeroCopy(hashRefToNameHash, replacements);
+    return replaceStreamZeroCopy(
+      hashRefToNameHash,
+      replacements,
+      hashRefOffsets,
+    );
   }
   return replaceStreamLegacy(hashRefToNameHash, replacements);
 }
@@ -763,6 +793,7 @@ function createChunkReplacer(
 function replaceStreamZeroCopy(
   hashRefToNameHash: Map<string, string>,
   replacements?: HashRefReplacement[],
+  hashRefOffsets?: ReadonlyArray<number>,
 ): Transform {
   let {replaceChunk, flush} = createChunkReplacer(
     hashRefToNameHash,
@@ -795,7 +826,11 @@ function replaceStreamZeroCopy(
       if (pendingChunk != null) {
         let chunk = pendingChunk;
         pendingChunk = null;
-        let parts = replaceHashRefsInBuffer(chunk, hashRefToNameHash);
+        let parts = replaceHashRefsInBuffer(
+          chunk,
+          hashRefToNameHash,
+          hashRefOffsets,
+        );
         if (parts != null) {
           for (let part of parts) {
             this.push(part);

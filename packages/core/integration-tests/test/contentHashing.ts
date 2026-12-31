@@ -7,6 +7,7 @@ import {
   overlayFS,
   outputFS,
   ncp,
+  fsFixture,
 } from '@atlaspack/test-utils';
 
 const distDir = path.join(__dirname, './dist');
@@ -84,6 +85,53 @@ describe('content hashing', function () {
 
     assert.notEqual(filename, newFilename);
   });
+
+  it.v2(
+    'preserves production filenames and map bytes with indexed source maps',
+    async () => {
+      await fsFixture(overlayFS, __dirname)`
+      indexed-source-maps
+        index.js:
+          globalThis.openBundle = () => import('./async.js');
+        async.js:
+          export const value = 'async';
+        package.json:
+          {}
+        yarn.lock:
+    `;
+
+      let snapshots = [];
+      for (let writeSourceMapHashRefOffsets of [false, true]) {
+        await outputFS.rimraf(distDir);
+        await _bundle(path.join(__dirname, 'indexed-source-maps/index.js'), {
+          inputFS: overlayFS,
+          mode: 'production',
+          shouldDisableCache: true,
+          defaultTargetOptions: {distDir, sourceMaps: true},
+          featureFlags: {
+            fixSourceMapHashRefs: false,
+            writeZeroCopy: true,
+            writeSourceMapHashRefOffsets,
+          },
+        });
+        let output = (await outputFS.readdir(distDir)).sort();
+        assert(output.some((name) => /^async\.[a-f0-9]{8}\.js$/.test(name)));
+        assert(
+          output.some((name) => /^async\.[a-f0-9]{8}\.js\.map$/.test(name)),
+        );
+        snapshots.push(
+          await Promise.all(
+            output.map(async (name) => [
+              name,
+              await outputFS.readFile(path.join(distDir, name)),
+            ]),
+          ),
+        );
+      }
+
+      assert.deepEqual(snapshots[1], snapshots[0]);
+    },
+  );
 
   it('should consider bundles with identical contents coming from different filepaths unique', async () => {
     await _bundle(

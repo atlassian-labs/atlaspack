@@ -39,6 +39,7 @@ import BundleGraph, {
 import PluginOptions from './public/PluginOptions';
 import PublicConfig from './public/Config';
 import {ATLASPACK_VERSION, HASH_REF_PREFIX, HASH_REF_REGEX} from './constants';
+import {getFeatureFlag} from '@atlaspack/feature-flags';
 import {
   fromProjectPath,
   toProjectPathUnsafe,
@@ -59,7 +60,10 @@ import {
 import {getInvalidationId, getInvalidationHash} from './assetUtils';
 import {optionsProxy} from './utils';
 import {invalidateDevDeps} from './requests/DevDepRequest';
-import {computeSourceMapRoot} from './requests/WriteBundleRequest';
+import {
+  computeSourceMapRoot,
+  getHashRefOffsets,
+} from './requests/WriteBundleRequest';
 import {tracer, PluginTracer} from '@atlaspack/profiler';
 import {fromEnvironmentId} from './EnvironmentManager';
 
@@ -83,6 +87,7 @@ export type BundleInfo = {
   readonly size: number;
   readonly hash: string;
   readonly hashReferences: Array<string>;
+  readonly mapHashRefOffsets?: ReadonlyArray<number>;
   readonly time?: number;
   readonly cacheKeys: CacheKeyMap;
   readonly isLargeBlob: boolean;
@@ -696,7 +701,6 @@ export default class PackagerRunner {
     | undefined
   > {
     let contentKey = PackagerRunner.getContentKey(cacheKey);
-    let mapKey = PackagerRunner.getMapKey(cacheKey);
 
     let isLargeBlob = await this.options.cache.hasLargeBlob(contentKey);
     let contentExists =
@@ -705,6 +709,10 @@ export default class PackagerRunner {
       return null;
     }
 
+    let info = await this.options.cache.get<BundleInfo>(
+      PackagerRunner.getInfoKey(cacheKey),
+    );
+    let mapKey = info?.cacheKeys.map ?? PackagerRunner.getMapKey(cacheKey);
     let mapExists = await this.options.cache.has(mapKey);
 
     return {
@@ -766,8 +774,27 @@ export default class PackagerRunner {
       await this.options.cache.setBlob(cacheKeys.content, contents);
     }
 
+    let mapHashRefOffsets: Array<number> | undefined;
     if (map != null) {
-      await this.options.cache.setBlob(cacheKeys.map, map);
+      let mapBlob: string | Buffer = map;
+      if (
+        hashReferences.length > 0 &&
+        getFeatureFlag('writeSourceMapHashRefOffsets') &&
+        getFeatureFlag('writeZeroCopy') &&
+        !getFeatureFlag('fixSourceMapHashRefs')
+      ) {
+        mapBlob = Buffer.from(map);
+        mapHashRefOffsets = getHashRefOffsets(mapBlob);
+        if (mapHashRefOffsets != null) {
+          // Bind the offsets to these exact bytes, even if another writer
+          // packages the same bundle into the shared cache.
+          cacheKeys = {
+            ...cacheKeys,
+            map: hashString(`${cacheKeys.map}:indexed:${hashBuffer(mapBlob)}`),
+          };
+        }
+      }
+      await this.options.cache.setBlob(cacheKeys.map, mapBlob);
     }
 
     let info = {
@@ -775,6 +802,7 @@ export default class PackagerRunner {
       size,
       hash,
       hashReferences,
+      ...(mapHashRefOffsets != null && {mapHashRefOffsets}),
       cacheKeys,
       isLargeBlob,
     };

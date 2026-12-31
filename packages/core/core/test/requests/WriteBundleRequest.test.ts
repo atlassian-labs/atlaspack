@@ -4,6 +4,7 @@ import SourceMap from '@atlaspack/source-map';
 import {
   applyReplacementsToSourceMap,
   applyReplacementsToVLQMappings,
+  getHashRefOffsets,
   replaceStream,
   SourceMapHashRefRewriteStream,
   type HashRefReplacement,
@@ -891,6 +892,22 @@ for (const writeZeroCopy of [false, true]) {
 
     const replaceAll = (text: string) =>
       text.replace(/HASH_REF_\w{16}/g, (match) => map.get(match) ?? match);
+
+    it('uses cached byte offsets for a source map with non-ASCII text', async () => {
+      const input = Buffer.from(
+        `{"sourcesContent":["日本語 ${ref(1)} ${ref(50)}"],"file":"${ref(2)}.js"}`,
+      );
+      let offsets = getHashRefOffsets(input);
+      assert.equal(offsets?.length, 3);
+      const {output} = await run(replaceStream(map, undefined, offsets), [
+        input,
+      ]);
+      assert.strictEqual(output.toString(), replaceAll(input.toString()));
+      assert.equal(
+        getHashRefOffsets(Buffer.from(ref(1).repeat(129))),
+        undefined,
+      );
+    });
 
     it('does not change a chunk after emitting it', async () => {
       const parts = [

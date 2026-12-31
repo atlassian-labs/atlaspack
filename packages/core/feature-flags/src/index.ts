@@ -478,6 +478,9 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @since 2026-12-08
    */
   writeZeroCopy: false,
+
+  /** Record source-map hash reference offsets for the zero-copy bundle writer. */
+  writeSourceMapHashRefOffsets: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;
