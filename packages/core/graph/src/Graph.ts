@@ -7,6 +7,7 @@ import type {
   GraphTraversalCallback,
 } from '@atlaspack/types-internal';
 import {BitSet} from './BitSet';
+import {VisitedSet} from './VisitedSet';
 import {getFeatureFlag} from '@atlaspack/feature-flags';
 
 import nullthrows from 'nullthrows';
@@ -28,6 +29,14 @@ export type SerializedGraph<TNode, TEdgeType extends number = NullEdgeType> = {
 };
 
 export type AllEdgeTypes = -1;
+
+const VISITED_SLOT = 0;
+const VISITED_POOL = 1;
+const VISITED_TOUCHED_POOL = 2;
+type VisitedMode =
+  | typeof VISITED_SLOT
+  | typeof VISITED_POOL
+  | typeof VISITED_TOUCHED_POOL;
 export const ALL_EDGE_TYPES: AllEdgeTypes = -1;
 
 type DFSCommandVisit<TContext> = {
@@ -85,6 +94,9 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
   // traversal nested inside another traversal of the same graph reuses a set
   // instead of allocating one. Created on first use.
   _visitedPool: Array<BitSet> | undefined;
+  // With graphReuseVisitedSets and graphVisitedTouchedClear: the same free list,
+  // of sets that clear only the words they touched. Created on first use.
+  _visitedTouchedPool: Array<VisitedSet> | undefined;
 
   constructor(opts?: GraphOpts<TNode, TEdgeType> | null) {
     let {nodes, rootNodeId, adjacencyList, ...adjacencyListOpts} = opts ?? {};
@@ -414,11 +426,32 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
     });
   }
 
+  // How this traversal gets its visited set. Read once per traversal, and the
+  // same value goes to _takeVisited and _releaseVisited.
+  // VISITED_SLOT: the single shared slot. VISITED_POOL: graphReuseVisitedSets.
+  // VISITED_TOUCHED_POOL: graphReuseVisitedSets with graphVisitedTouchedClear.
+  _visitedMode(): VisitedMode {
+    if (!getFeatureFlag('graphReuseVisitedSets')) {
+      return VISITED_SLOT;
+    }
+    return getFeatureFlag('graphVisitedTouchedClear')
+      ? VISITED_TOUCHED_POOL
+      : VISITED_POOL;
+  }
+
   // Returns a cleared visited set with capacity >= nodes.length. The caller
-  // owns it until it passes it to _releaseVisited with the same `reuse` value.
-  // `reuse` is getFeatureFlag('graphReuseVisitedSets'), read once per traversal.
-  _takeVisited(reuse: boolean): BitSet {
-    if (reuse) {
+  // owns it until it passes it to _releaseVisited with the same `mode`.
+  _takeVisited(mode: VisitedMode): BitSet | VisitedSet {
+    if (mode === VISITED_TOUCHED_POOL) {
+      let visited = this._visitedTouchedPool?.pop();
+      if (visited == null || visited.capacity < this.nodes.length) {
+        return new VisitedSet(this.nodes.length);
+      }
+      visited.clear();
+      return visited;
+    }
+
+    if (mode === VISITED_POOL) {
       let visited = this._visitedPool?.pop();
       if (visited == null || visited.capacity < this.nodes.length) {
         return new BitSet(this.nodes.length);
@@ -440,11 +473,13 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
     return visited;
   }
 
-  _releaseVisited(visited: BitSet, reuse: boolean) {
-    if (reuse) {
-      (this._visitedPool ??= []).push(visited);
+  _releaseVisited(visited: BitSet | VisitedSet, mode: VisitedMode) {
+    if (mode === VISITED_TOUCHED_POOL) {
+      (this._visitedTouchedPool ??= []).push(visited as VisitedSet);
+    } else if (mode === VISITED_POOL) {
+      (this._visitedPool ??= []).push(visited as BitSet);
     } else {
-      this._visited = visited;
+      this._visited = visited as BitSet;
     }
   }
 
@@ -458,8 +493,8 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
     );
     this._assertHasNodeId(traversalStartNode);
 
-    let reuseVisited = getFeatureFlag('graphReuseVisitedSets');
-    let visited = this._takeVisited(reuseVisited);
+    let visitedMode = this._visitedMode();
+    let visited = this._takeVisited(visitedMode);
 
     let stopped = false;
     let skipped = false;
@@ -490,7 +525,7 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
       }
 
       if (stopped) {
-        this._releaseVisited(visited, reuseVisited);
+        this._releaseVisited(visited, visitedMode);
         return context;
       }
 
@@ -502,7 +537,7 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
       });
     }
 
-    this._releaseVisited(visited, reuseVisited);
+    this._releaseVisited(visited, visitedMode);
     return null;
   }
 
@@ -517,8 +552,8 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
     );
     this._assertHasNodeId(traversalStartNode);
 
-    let reuseVisited = getFeatureFlag('graphReuseVisitedSets');
-    let visited = this._takeVisited(reuseVisited);
+    let visitedMode = this._visitedMode();
+    let visited = this._takeVisited(visitedMode);
 
     let stopped = false;
     let actions: TraversalActions = {
@@ -553,13 +588,13 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
         visit(nodeId, null, actions);
 
         if (stopped) {
-          this._releaseVisited(visited, reuseVisited);
+          this._releaseVisited(visited, visitedMode);
           return;
         }
       }
     }
 
-    this._releaseVisited(visited, reuseVisited);
+    this._releaseVisited(visited, visitedMode);
     return;
   }
 
@@ -579,8 +614,8 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
     );
     this._assertHasNodeId(traversalStartNode);
 
-    let reuseVisited = getFeatureFlag('graphReuseVisitedSets');
-    let visited = this._takeVisited(reuseVisited);
+    let visitedMode = this._visitedMode();
+    let visited = this._takeVisited(visitedMode);
 
     let stopped = false;
     let skipped = false;
@@ -615,7 +650,7 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
         }
 
         if (stopped) {
-          this._releaseVisited(visited, reuseVisited);
+          this._releaseVisited(visited, visitedMode);
           return context;
         }
       } else {
@@ -637,7 +672,7 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
         }
 
         if (stopped) {
-          this._releaseVisited(visited, reuseVisited);
+          this._releaseVisited(visited, visitedMode);
           return context;
         }
 
@@ -662,7 +697,7 @@ export default class Graph<TNode, TEdgeType extends number = NullEdgeType> {
       }
     }
 
-    this._releaseVisited(visited, reuseVisited);
+    this._releaseVisited(visited, visitedMode);
   }
 
   bfs(

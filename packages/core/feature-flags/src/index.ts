@@ -472,6 +472,14 @@ export const DEFAULT_FEATURE_FLAGS = {
   graphReuseVisitedSets: false,
 
   /**
+   * With graphReuseVisitedSets, reused visited sets track the words they set, so clearing one before a traversal costs O(words touched) instead of O(graph size).
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-31
+   */
+  graphVisitedTouchedClear: false,
+
+  /**
    * Write single-chunk bundles as slices in replaceStream and stop copying chunks in TapStream.
    *
    * @author Prageeth Silva <psilva2@atlassian.com>

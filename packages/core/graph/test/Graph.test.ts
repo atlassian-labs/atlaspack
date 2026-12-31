@@ -644,12 +644,19 @@ describe('Graph', () => {
     });
   });
 
-  for (const graphReuseVisitedSets of [false, true]) {
+  const VISITED_FLAG_STATES = [
+    {graphReuseVisitedSets: false, graphVisitedTouchedClear: false},
+    {graphReuseVisitedSets: false, graphVisitedTouchedClear: true},
+    {graphReuseVisitedSets: true, graphVisitedTouchedClear: false},
+    {graphReuseVisitedSets: true, graphVisitedTouchedClear: true},
+  ];
+  for (const flags of VISITED_FLAG_STATES) {
+    const {graphReuseVisitedSets, graphVisitedTouchedClear} = flags;
     describe(`nested traversals (graphReuseVisitedSets: ${String(
       graphReuseVisitedSets,
-    )})`, () => {
+    )}, graphVisitedTouchedClear: ${String(graphVisitedTouchedClear)})`, () => {
       beforeEach(() => {
-        setFeatureFlags({...DEFAULT_FEATURE_FLAGS, graphReuseVisitedSets});
+        setFeatureFlags({...DEFAULT_FEATURE_FLAGS, ...flags});
       });
 
       afterEach(() => {
@@ -660,7 +667,12 @@ describe('Graph', () => {
         const graph = new Graph<string>();
         graph.setRootNodeId(graph.addNode('a'));
         graph.traverse(() => {});
-        assert.equal(graph._visitedPool != null, graphReuseVisitedSets);
+        const touched = graphReuseVisitedSets && graphVisitedTouchedClear;
+        assert.equal(
+          graph._visitedPool != null,
+          graphReuseVisitedSets && !touched,
+        );
+        assert.equal(graph._visitedTouchedPool != null, touched);
         assert.equal(graph._visited != null, !graphReuseVisitedSets);
       });
 
@@ -856,6 +868,113 @@ describe('Graph', () => {
         }
         // The random plans must actually exercise nesting.
         assert(nestedRuns > 500, `only ${nestedRuns} nested traversals ran`);
+      });
+
+      it('visits in the same order as with every visited-set flag off', () => {
+        for (let seed = 1; seed <= 300; seed++) {
+          const random = makeRandom(seed);
+          const graph = makeRandomGraph(random);
+          const plans = [];
+          for (let i = 0; i < 4; i++) {
+            plans.push(makePlan(graph, random, 3));
+          }
+
+          // Several plans on one graph, so later traversals take sets that
+          // earlier ones filled.
+          const actual: Array<Array<unknown>> = [];
+          for (const plan of plans) {
+            actual.push(run(graph, plan, true, actual));
+          }
+
+          setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+          const fresh = new Graph<string, 1 | 2>({
+            nodes: graph.nodes.slice(),
+            adjacencyList: graph.adjacencyList,
+            rootNodeId: graph.rootNodeId,
+          });
+          const expected: Array<Array<unknown>> = [];
+          for (const plan of plans) {
+            expected.push(run(fresh, plan, true, expected));
+          }
+          setFeatureFlags({...DEFAULT_FEATURE_FLAGS, ...flags});
+
+          assert.deepEqual(actual, expected, `seed ${seed}`);
+        }
+      });
+
+      it('visits in the same order as with every flag off on a large sparse graph', () => {
+        // Large enough that short traversals clear a reused set word by word.
+        const random = makeRandom(42);
+        const graph = new Graph<string, 1 | 2>();
+        const count = 20000;
+        for (let i = 0; i < count; i++) {
+          graph.addNode(String(i));
+        }
+        for (let i = 0; i < count * 1.5; i++) {
+          const from = toNodeId(Math.floor(random() * count));
+          const to = toNodeId(Math.floor(random() * count));
+          const type = random() < 0.7 ? 1 : 2;
+          if (!graph.hasEdge(from, to, type)) {
+            graph.addEdge(from, to, type);
+          }
+        }
+        graph.setRootNodeId(toNodeId(0));
+        // Stop early in most traversals, so they stay short.
+        const shorten = (plan: Plan) => {
+          if (random() < 0.9) plan.stopAt = Math.floor(random() * 30);
+          plan.nested.forEach(shorten);
+        };
+        const plans = [];
+        for (let i = 0; i < 300; i++) {
+          const plan = makePlan(graph, random, 2);
+          shorten(plan);
+          plans.push(plan);
+        }
+
+        const actual: Array<Array<unknown>> = [];
+        for (const plan of plans) {
+          actual.push(run(graph, plan, true, actual));
+        }
+
+        setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+        const fresh = new Graph<string, 1 | 2>({
+          nodes: graph.nodes.slice(),
+          adjacencyList: graph.adjacencyList,
+          rootNodeId: graph.rootNodeId,
+        });
+        const expected: Array<Array<unknown>> = [];
+        for (const plan of plans) {
+          expected.push(run(fresh, plan, true, expected));
+        }
+        setFeatureFlags({...DEFAULT_FEATURE_FLAGS, ...flags});
+
+        assert.deepEqual(actual, expected);
+      });
+
+      it('clears a reused set after a large and a small traversal', () => {
+        // A chain long enough that the touched list overflows into a full
+        // fill, then short traversals that must not see stale bits.
+        const graph = new Graph<string>();
+        const ids: Array<NodeId> = [];
+        for (let i = 0; i < 2000; i++) {
+          ids.push(graph.addNode(String(i)));
+          if (i > 0) graph.addEdge(ids[i - 1], ids[i]);
+        }
+        graph.setRootNodeId(ids[0]);
+        for (let round = 0; round < 3; round++) {
+          let all = 0;
+          graph.traverse(() => {
+            all++;
+          });
+          assert.equal(all, 2000);
+          for (let start = 1990; start < 2000; start++) {
+            const seen: Array<NodeId> = [];
+            graph.traverse((n: NodeId) => {
+              seen.push(n);
+            }, ids[start]);
+            assert.deepEqual(seen, ids.slice(start));
+          }
+        }
       });
 
       it('gives a nested traversal a cleared set', () => {
