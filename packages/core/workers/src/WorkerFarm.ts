@@ -20,6 +20,7 @@ import {
   serialize,
 } from '@atlaspack/build-cache';
 import ThrowableDiagnostic, {anyToDiagnostic, md} from '@atlaspack/diagnostic';
+import {getFeatureFlag} from '@atlaspack/feature-flags';
 import Worker, {WorkerCall} from './Worker';
 import cpuCount from './cpuCount';
 import Handle from './Handle';
@@ -339,16 +340,59 @@ export default class WorkerFarm extends EventEmitter {
   }
 
   async callWorker(worker: Worker, call: WorkerCall): Promise<void> {
-    for (let ref of this.sharedReferences.keys()) {
-      if (!worker.sentSharedReferences.has(ref)) {
-        await worker.sendSharedReference(
-          ref,
-          this.getSerializedSharedReference(ref),
-        );
+    if (this.shouldShareSerializedReferences()) {
+      for (let ref of this.sharedReferences.keys()) {
+        if (!worker.sentSharedReferences.has(ref)) {
+          let sent = worker.sendSharedReference(
+            ref,
+            this.getSerializedSharedReference(ref),
+          );
+          this.releaseSerializedSharedReference(ref);
+          await sent;
+        }
+      }
+    } else {
+      for (let ref of this.sharedReferences.keys()) {
+        if (!worker.sentSharedReferences.has(ref)) {
+          await worker.sendSharedReference(
+            ref,
+            this.getSerializedSharedReference(ref),
+          );
+        }
       }
     }
 
     worker.call(call);
+  }
+
+  /**
+   * Serialized references go to thread workers as one SharedArrayBuffer.
+   * Process workers cannot share memory, so they keep the per-worker copy.
+   */
+  shouldShareSerializedReferences(): boolean {
+    return (
+      this.options.backend === 'threads' &&
+      getFeatureFlag('bundleGraphSharedTransfer')
+    );
+  }
+
+  /**
+   * Drops the main thread's cached SharedArrayBuffer once every worker has been sent it.
+   * The posted messages keep the memory alive until the workers have deserialized it.
+   * A worker that needs the reference later gets a fresh serialization.
+   */
+  releaseSerializedSharedReference(ref: SharedReference): void {
+    if (this.serializedSharedReferences.get(ref) == null) {
+      return;
+    }
+
+    for (let worker of this.workers.values()) {
+      if (!worker.sentSharedReferences.has(ref)) {
+        return;
+      }
+    }
+
+    this.serializedSharedReferences.delete(ref);
   }
 
   async processRequest(
@@ -546,7 +590,14 @@ export default class WorkerFarm extends EventEmitter {
     }
 
     let value = this.sharedReferences.get(ref);
-    let buf = serialize(value).buffer;
+    let buf: ArrayBufferLike;
+    if (this.shouldShareSerializedReferences()) {
+      let serialized = serialize(value);
+      buf = new SharedArrayBuffer(serialized.byteLength);
+      new Uint8Array(buf).set(serialized);
+    } else {
+      buf = serialize(value).buffer;
+    }
 
     // If the reference was created with the isCacheable option set to false,
     // serializedSharedReferences will contain `null` as the value.

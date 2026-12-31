@@ -12,7 +12,7 @@ import type {SharedReference} from './WorkerFarm';
 
 import invariant from 'assert';
 import nullthrows from 'nullthrows';
-import {deserialize} from '@atlaspack/build-cache';
+import {deserialize, restoreDeserializedObject} from '@atlaspack/build-cache';
 import Logger, {patchConsole, unpatchConsole} from '@atlaspack/logger';
 import ThrowableDiagnostic, {anyToDiagnostic} from '@atlaspack/diagnostic';
 import bus from './bus';
@@ -196,7 +196,10 @@ export class Child {
           ? // In the case the value is pre-serialized as a buffer,
             // deserialize it.
             deserialize(Buffer.from(_value))
-          : _value;
+          : typeof SharedArrayBuffer !== 'undefined' &&
+              _value instanceof SharedArrayBuffer
+            ? deserializeShared(_value)
+            : _value;
       this.sharedReferences.set(ref, value);
       this.sharedReferencesByValue.set(value, ref);
       result = responseFromContent(null);
@@ -321,4 +324,44 @@ export class Child {
     this.handles.set(handle.id, handle);
     return handle;
   }
+}
+
+let CopyingDeserializer: any;
+
+/**
+ * Deserializes a value that the main thread shared with every worker.
+ *
+ * v8's default deserializer returns aligned typed arrays as views into the input buffer.
+ * Copying them keeps each worker's data private, as with a per-worker buffer, and lets the
+ * shared buffer be freed once every worker has deserialized it.
+ */
+function deserializeShared(shared: SharedArrayBuffer): unknown {
+  if (CopyingDeserializer == null) {
+    const v8 = require('v8');
+    CopyingDeserializer = class extends v8.DefaultDeserializer {
+      _readHostObject() {
+        let view = super._readHostObject();
+        // `this.buffer` is the input of v8.Deserializer.
+        if (view.buffer !== this.buffer.buffer) {
+          return view;
+        }
+
+        let bytes = new Uint8Array(view.byteLength);
+        bytes.set(
+          new Uint8Array(view.buffer, view.byteOffset, view.byteLength),
+        );
+        if (Buffer.isBuffer(view)) {
+          return Buffer.from(bytes.buffer);
+        }
+        if (view instanceof DataView) {
+          return new DataView(bytes.buffer);
+        }
+        return new (view.constructor as any)(bytes.buffer);
+      }
+    };
+  }
+
+  let deserializer = new CopyingDeserializer(Buffer.from(shared));
+  deserializer.readHeader();
+  return restoreDeserializedObject(deserializer.readValue());
 }

@@ -478,6 +478,15 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @since 2026-12-08
    */
   writeZeroCopy: false,
+
+  /**
+   * Send a serialized shared reference to thread workers as one SharedArrayBuffer instead of
+   * cloning the buffer for each worker, and drop the main thread's copy once every worker has it.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-31
+   */
+  bundleGraphSharedTransfer: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;
