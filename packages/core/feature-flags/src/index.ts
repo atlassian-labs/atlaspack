@@ -472,6 +472,14 @@ export const DEFAULT_FEATURE_FLAGS = {
   graphReuseVisitedSets: false,
 
   /**
+   * BundleGraph.getResolvedAsset reads a dependency's referenced assets from its reference edges instead of traversing from it, when the result is the same.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-31
+   */
+  resolvedAssetDirectReferences: false,
+
+  /**
    * Write single-chunk bundles as slices in replaceStream and stop copying chunks in TapStream.
    *
    * @author Prageeth Silva <psilva2@atlassian.com>

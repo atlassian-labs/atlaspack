@@ -1463,19 +1463,13 @@ export default class BundleGraph {
 
     // If a resolution still hasn't been found, return the first referenced asset.
     if (resolved == null) {
-      let potential: Array<Asset> = [];
-      this._graph.traverse(
-        (nodeId, _, traversal) => {
-          let node = nullthrows(this._graph.getNode(nodeId));
-          if (node.type === 'asset') {
-            potential.push(node.value);
-          } else if (node.id !== dep.id) {
-            traversal.skipChildren();
-          }
-        },
-        this._graph.getNodeIdByContentKey(dep.id),
-        bundleGraphEdgeTypes.references,
-      );
+      let potential: Array<Asset> | null = null;
+      if (getFeatureFlag('resolvedAssetDirectReferences')) {
+        potential = this._getDirectlyReferencedAssets(dep);
+      }
+      if (potential == null) {
+        potential = this._getReferencedAssetsByTraversal(dep);
+      }
 
       if (bundle) {
         // @ts-expect-error TS2322
@@ -1485,6 +1479,63 @@ export default class BundleGraph {
     }
 
     return resolved;
+  }
+
+  // The assets reached from `dep` over references edges, in visit order,
+  // descending through assets and stopping at every other node.
+  _getReferencedAssetsByTraversal(dep: Dependency): Array<Asset> {
+    let potential: Array<Asset> = [];
+    this._graph.traverse(
+      (nodeId, _, traversal) => {
+        let node = nullthrows(this._graph.getNode(nodeId));
+        if (node.type === 'asset') {
+          potential.push(node.value);
+        } else if (node.id !== dep.id) {
+          traversal.skipChildren();
+        }
+      },
+      this._graph.getNodeIdByContentKey(dep.id),
+      bundleGraphEdgeTypes.references,
+    );
+    return potential;
+  }
+
+  // The same list as _getReferencedAssetsByTraversal without a traversal, or
+  // null when that needs one. The traversal visits `dep`, then its references
+  // children in edge order, descending only into assets. When no such asset
+  // has a references edge of its own, the traversal ends there, so the result
+  // is the asset children in edge order (the edge list has no duplicates, and
+  // non-asset children, `dep` included, add nothing). Reference edges start at
+  // dependencies and bundles, so the null case is for graphs built some other
+  // way.
+  _getDirectlyReferencedAssets(dep: Dependency): Array<Asset> | null {
+    let depNodeId = this._graph.getNodeIdByContentKey(dep.id);
+    let children = this._graph.getNodeIdsConnectedFrom(
+      depNodeId,
+      bundleGraphEdgeTypes.references,
+    );
+    let potential: Array<Asset> = [];
+    for (let i = 0; i < children.length; i++) {
+      let childId = children[i];
+      let node = nullthrows(this._graph.getNode(childId));
+      if (node.type !== 'asset') {
+        continue;
+      }
+      let hasReferences = false;
+      this._graph.adjacencyList.forEachNodeIdConnectedFromReverse(
+        childId,
+        () => {
+          hasReferences = true;
+          return true;
+        },
+        bundleGraphEdgeTypes.references,
+      );
+      if (hasReferences) {
+        return null;
+      }
+      potential.push(node.value);
+    }
+    return potential;
   }
 
   getDependencies(asset: Asset): Array<Dependency> {
