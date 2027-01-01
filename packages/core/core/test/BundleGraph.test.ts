@@ -161,6 +161,111 @@ describe('BundleGraph', () => {
       });
     });
   });
+
+  describe('getResolvedAsset', () => {
+    afterEach(() => {
+      setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+    });
+
+    // A random graph with references edges from dependencies and bundles, and,
+    // when `assetReferences` is set, from assets too.
+    function randomReferenceGraph(
+      random: () => number,
+      assetReferences: boolean,
+    ): ContentGraphBuilder {
+      let g = randomGraph(random, 2 + Math.floor(random() * 25));
+      let pick = (list: Array<number>) =>
+        list[Math.floor(random() * list.length)];
+      let types = ['js', 'css', 'html'];
+      for (let id of g.assets) {
+        g.graph.getNode(id).value.type = types[Math.floor(random() * 3)];
+      }
+      for (let bundle of g.bundles) {
+        bundle.type = types[Math.floor(random() * 3)];
+      }
+      let bundleIds = g.bundles.map((b) => g.graph.getNodeIdByContentKey(b.id));
+      let refs = bundleGraphEdgeTypes.references;
+      let addRef = (from: number, to: number) => {
+        if (!g.graph.hasEdge(from, to, refs)) g.edge(from, to, refs);
+      };
+      for (let i = 0; i < g.dependencies.length * 2; i++) {
+        let dep = pick(g.dependencies);
+        let r = random();
+        if (r < 0.6) {
+          addRef(dep, pick(g.assets));
+          // A dependency whose asset moved to another bundle has only the
+          // references edge.
+          if (random() < 0.5) {
+            for (let a of g.graph.getNodeIdsConnectedFrom(dep)) {
+              g.graph.removeEdge(dep, a, bundleGraphEdgeTypes.null, false);
+            }
+          }
+        } else if (r < 0.8) {
+          addRef(dep, pick(bundleIds));
+        } else if (r < 0.9) {
+          addRef(dep, pick(g.dependencies));
+        } else {
+          addRef(pick(bundleIds), dep);
+        }
+      }
+      if (assetReferences) {
+        for (let i = 0; i < 3; i++) {
+          addRef(pick(g.assets), pick(random() < 0.5 ? g.assets : bundleIds));
+        }
+      }
+      return g;
+    }
+
+    it('reads reference edges directly with the same result as the traversal', () => {
+      let random = mulberry32(0xbead);
+      let direct = 0;
+      let fallback = 0;
+      for (let round = 0; round < 400; round++) {
+        let g = randomReferenceGraph(random, round % 4 === 3);
+        let bundleGraph = g.build();
+        let deps = g.dependencies.map((id) => g.graph.getNode(id).value);
+        let bundles = [null, ...g.bundles];
+        let resolve = () =>
+          deps.map((dep) =>
+            bundles.map((bundle) => bundleGraph.getResolvedAsset(dep, bundle)),
+          );
+
+        setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+        let expected = resolve();
+        setFeatureFlags({
+          ...DEFAULT_FEATURE_FLAGS,
+          resolvedAssetDirectReferences: true,
+        });
+        let actual = resolve();
+        for (let i = 0; i < deps.length; i++) {
+          for (let j = 0; j < bundles.length; j++) {
+            assert.strictEqual(
+              actual[i][j],
+              expected[i][j],
+              `round ${round}, dependency ${deps[i].id}, bundle ${j}`,
+            );
+          }
+        }
+
+        for (let dep of deps) {
+          let list = bundleGraph._getDirectlyReferencedAssets(dep);
+          if (list == null) {
+            fallback++;
+          } else {
+            direct++;
+            assert.deepStrictEqual(
+              list,
+              bundleGraph._getReferencedAssetsByTraversal(dep),
+              `round ${round}, dependency ${dep.id}`,
+            );
+          }
+        }
+      }
+      // Both paths must be exercised.
+      assert(direct > 1000, `direct ${direct}`);
+      assert(fallback > 20, `fallback ${fallback}`);
+    });
+  });
 });
 
 // The content hash as defined by traverseAssets: one streamed part per asset.
