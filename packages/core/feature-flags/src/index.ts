@@ -478,6 +478,15 @@ export const DEFAULT_FEATURE_FLAGS = {
    * @since 2026-12-08
    */
   writeZeroCopy: false,
+
+  /**
+   * Start the native asset graph transform of the files listed in the
+   * ATLASPACK_ASSET_GRAPH_PREWARM_PATHS env variable as soon as the targets are known.
+   *
+   * @author Prageeth Silva <psilva2@atlassian.com>
+   * @since 2026-12-31
+   */
+  assetGraphPrewarm: false,
 };
 
 export type FeatureFlags = typeof DEFAULT_FEATURE_FLAGS;

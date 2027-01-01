@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::Duration;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
@@ -24,6 +25,12 @@ use super::asset_request::{AssetRequest, AssetRequestOutput};
 use super::entry_request::{EntryRequest, EntryRequestOutput};
 use super::path_request::{PathRequest, PathRequestOutput};
 use super::target_request::{TargetRequest, TargetRequestOutput};
+use prewarm::{Prewarm, PrewarmClaim, PrewarmEvent};
+
+mod prewarm;
+
+/// How often the builder checks for finished prewarm work while it waits.
+const PREWARM_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// The AssetGraphRequest is in charge of building the AssetGraphRequest
 /// In doing so, it kicks of the EntryRequest, TargetRequest, PathRequest and AssetRequests.
@@ -217,6 +224,7 @@ pub(crate) struct AssetGraphBuilder {
   changed_requests: HashSet<u64>,
   enable_symbol_tracker: bool,
   symbol_tracker: SymbolTracker,
+  prewarm: Option<Prewarm>,
 }
 
 impl AssetGraphBuilder {
@@ -231,6 +239,8 @@ impl AssetGraphBuilder {
       .options
       .feature_flags
       .bool_enabled("rustSymbolTracker");
+
+    let prewarm = Prewarm::from_options(&request_context.options, &request_context.project_root);
 
     AssetGraphBuilder {
       request_id_to_dependency_id: HashMap::new(),
@@ -247,6 +257,7 @@ impl AssetGraphBuilder {
       changed_requests,
       enable_symbol_tracker,
       symbol_tracker: SymbolTracker::default(),
+      prewarm,
     }
   }
 
@@ -263,14 +274,31 @@ impl AssetGraphBuilder {
     }
 
     loop {
+      if self.prewarm.is_some() {
+        self.poll_prewarm();
+      }
+
       // TODO: Should the work count be tracked on the request_context as part of
       // the queue_request API?
       if self.work_count == 0 {
         break;
       }
 
-      let Ok(result) = self.receiver.recv() else {
-        break;
+      let result = if self
+        .prewarm
+        .as_ref()
+        .is_some_and(|prewarm| prewarm.has_outstanding())
+      {
+        match self.receiver.recv_timeout(PREWARM_POLL_INTERVAL) {
+          Ok(result) => result,
+          Err(RecvTimeoutError::Timeout) => continue,
+          Err(RecvTimeoutError::Disconnected) => break,
+        }
+      } else {
+        let Ok(result) = self.receiver.recv() else {
+          break;
+        };
+        result
       };
 
       self.work_count -= 1;
@@ -328,6 +356,13 @@ impl AssetGraphBuilder {
       .sort_by_key(|(entry, _)| entry.clone());
     for (_, node_index) in self.entry_dependencies.iter() {
       self.graph.add_edge(&self.graph.root_node(), node_index);
+    }
+
+    if let Some(prewarm) = self.prewarm.take() {
+      let stats = prewarm.finish();
+      tracing::info!(?stats, "Asset graph prewarm");
+      #[cfg(test)]
+      prewarm::test_stats::record(&self.request_context.project_root, stats);
     }
 
     let finalized_symbol_tracker = if self.enable_symbol_tracker {
@@ -421,6 +456,20 @@ impl AssetGraphBuilder {
 
     if self.visited.insert(id) {
       self.request_id_to_dependency_id.insert(id, dependency_id);
+
+      if let Some(claim) = self.prewarm.as_mut().and_then(|prewarm| prewarm.claim(id)) {
+        match claim {
+          PrewarmClaim::Ready { result, cached } => {
+            self.on_prewarmed_asset_result(&result, id, cached);
+          }
+          PrewarmClaim::InFlight => {
+            // Counted now, received through poll_prewarm
+            self.work_count += 1;
+          }
+        }
+        return;
+      }
+
       self.work_count += 1;
       let _ = self
         .request_context
@@ -763,6 +812,56 @@ impl AssetGraphBuilder {
         .request_context
         .queue_request(request, self.sender.clone());
     }
+
+    if let Some(prewarm) = self.prewarm.as_mut() {
+      for target in targets {
+        prewarm.start_for_target(target, &mut self.request_context);
+      }
+    }
+  }
+
+  /// Collect finished prewarm work and handle the results the builder is waiting for.
+  fn poll_prewarm(&mut self) {
+    let Some(prewarm) = self.prewarm.as_mut() else {
+      return;
+    };
+    let visited = &self.visited;
+    let events = prewarm.poll(&mut self.request_context, |id| visited.contains(&id));
+
+    for event in events {
+      match event {
+        PrewarmEvent::ClaimedResult {
+          request_id,
+          result,
+          cached,
+        } => {
+          self.work_count -= 1;
+          self.on_prewarmed_asset_result(&result, request_id, cached);
+        }
+        PrewarmEvent::ClaimedFailed { request } => {
+          // Still counted in work_count; run it the normal way so any error surfaces
+          // as it would without prewarm
+          let _ = self
+            .request_context
+            .queue_request(request, self.sender.clone());
+        }
+      }
+    }
+  }
+
+  fn on_prewarmed_asset_result(&mut self, result: &RequestResult, request_id: u64, cached: bool) {
+    let RequestResult::Asset(result) = result else {
+      tracing::warn!("Unexpected prewarm result for request {request_id}");
+      return;
+    };
+    self.completed_assets += 1;
+    self.request_context.report(
+      atlaspack_core::build_progress::BuildProgressEvent::Building {
+        complete_assets: self.completed_assets,
+        total_assets: self.visited.len(),
+      },
+    );
+    self.handle_asset_result(result, request_id, cached);
   }
 
   /// When we find dependencies, we will only trigger resolution and parsing for dependencies
@@ -854,6 +953,8 @@ mod tests {
 
   use crate::requests::{AssetGraphRequest, RequestResult};
   use crate::test_utils::{RequestTrackerTestOptions, request_tracker};
+
+  use super::prewarm;
 
   #[tokio::test(flavor = "multi_thread")]
   async fn test_asset_graph_request_symbol_tracker_feature_flag_disabled_by_default() {
@@ -1075,6 +1176,183 @@ mod tests {
       get_first_asset(&asset_graph_request_result.graph).expect("No assets in graph");
 
     assert_eq!(first_asset.file_path, temporary_dir.join("entry.js"));
+  }
+
+  /// Builds entry.js -> a.js, b.js (b.js in a node_modules package with sideEffects
+  /// false) plus an unreferenced unused.js, with prewarm on or off.
+  async fn build_prewarm_fixture(
+    temporary_dir: &Path,
+    prewarm_enabled: bool,
+    prewarm_paths: Option<&str>,
+  ) -> Arc<RequestResult> {
+    use atlaspack_core::types::FeatureFlags;
+    use std::collections::BTreeMap;
+
+    let core_path = temporary_dir.join("atlaspack_core");
+    let fs = InMemoryFileSystem::default();
+    fs.create_directory(temporary_dir).unwrap();
+    fs.set_current_working_directory(temporary_dir);
+    fs.write_file(
+      &temporary_dir.join("entry.js"),
+      String::from(
+        r#"
+          import {x} from './a';
+          import {y} from 'pkg';
+          console.log(x + y);
+        "#,
+      ),
+    );
+    fs.write_file(
+      &temporary_dir.join("a.js"),
+      String::from("export const x = 15;"),
+    );
+    fs.write_file(
+      &temporary_dir.join("node_modules/pkg/package.json"),
+      String::from(r#"{"main": "./dist/b.js", "sideEffects": false}"#),
+    );
+    fs.write_file(
+      &temporary_dir.join("node_modules/pkg/dist/b.js"),
+      String::from("export const y = 27;"),
+    );
+    fs.write_file(
+      &temporary_dir.join("unused.js"),
+      String::from("export const z = 1;"),
+    );
+    fs.write_file(&temporary_dir.join("package.json"), String::from("{}"));
+    setup_core_modules(&fs, &core_path);
+
+    let mut env = BTreeMap::new();
+    if let Some(paths) = prewarm_paths {
+      env.insert(prewarm::PREWARM_PATHS_ENV.to_string(), paths.to_string());
+    }
+
+    let mut request_tracker = request_tracker(RequestTrackerTestOptions {
+      fs: Arc::new(fs),
+      atlaspack_options: AtlaspackOptions {
+        core_path,
+        entries: vec![temporary_dir.join("entry.js").to_str().unwrap().to_string()],
+        env,
+        feature_flags: FeatureFlags::with_bool_flag("assetGraphPrewarm", prewarm_enabled),
+        ..AtlaspackOptions::default()
+      },
+      project_root: temporary_dir.to_path_buf(),
+      search_path: temporary_dir.to_path_buf(),
+      ..RequestTrackerTestOptions::default()
+    });
+
+    request_tracker
+      .run_request(AssetGraphRequest {
+        prev_asset_graph: None,
+        incrementally_bundled_assets: None,
+      })
+      .await
+      .expect("Failed to run asset graph request")
+  }
+
+  /// Order-independent summary of the graph contents.
+  fn graph_summary(result: &RequestResult) -> (Vec<String>, Vec<String>) {
+    let RequestResult::AssetGraph(output) = result else {
+      unreachable!("Got invalid result");
+    };
+    let mut assets: Vec<String> = output
+      .graph
+      .get_assets()
+      .map(|a| {
+        format!(
+          "{} {} {} {:?}",
+          a.id,
+          a.file_path.display(),
+          a.side_effects,
+          a.code
+        )
+      })
+      .collect();
+    assets.sort();
+    let mut deps: Vec<String> = output.graph.get_dependencies().map(|d| d.id()).collect();
+    deps.sort();
+    (assets, deps)
+  }
+
+  fn prewarm_test_dir(name: &str) -> PathBuf {
+    #[cfg(not(target_os = "windows"))]
+    return PathBuf::from(format!("/atlaspack_prewarm_tests/{name}"));
+    #[cfg(target_os = "windows")]
+    return PathBuf::from(format!("C:\\windows\\atlaspack_prewarm_tests\\{name}"));
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn test_asset_graph_prewarm_reuses_the_prewarmed_request() {
+    let off_dir = prewarm_test_dir("reuse_off");
+    let on_dir = prewarm_test_dir("reuse_on");
+    let off = build_prewarm_fixture(&off_dir, false, Some("node_modules/pkg/dist/b.js")).await;
+    let on = build_prewarm_fixture(&on_dir, true, Some("node_modules/pkg/dist/b.js")).await;
+
+    assert!(prewarm::test_stats::take(&off_dir).is_none());
+    let stats = prewarm::test_stats::take(&on_dir).expect("prewarm stats");
+    assert_eq!(stats.queued, 1);
+    assert_eq!(stats.ready_hits + stats.in_flight_hits, 1);
+    assert_eq!(stats.unused, 0);
+    assert_eq!(stats.failed, 0);
+
+    let (off_assets, off_deps) = graph_summary(&off);
+    let (on_assets, on_deps) = graph_summary(&on);
+    assert_eq!(off_assets.len(), 4);
+    assert_eq!(on_assets.len(), off_assets.len());
+    assert_eq!(on_deps.len(), off_deps.len());
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn test_asset_graph_prewarm_graph_is_identical_to_flag_off() {
+    // Same project root for both builds, so ids must be equal
+    let dir = prewarm_test_dir("identical");
+    let off = build_prewarm_fixture(&dir, false, None).await;
+    let on = build_prewarm_fixture(&dir, true, Some("a.js, node_modules/pkg/dist/b.js")).await;
+    let stats = prewarm::test_stats::take(&dir).expect("prewarm stats");
+    assert_eq!(stats.queued, 2);
+    assert_eq!(stats.ready_hits + stats.in_flight_hits, 2);
+    assert_eq!(stats.unused, 0);
+    assert_eq!(graph_summary(&off), graph_summary(&on));
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn test_asset_graph_prewarm_ignores_undiscovered_and_missing_files() {
+    let dir = prewarm_test_dir("unused");
+    let off = build_prewarm_fixture(&dir, false, None).await;
+    let absolute_unused = dir.join("unused.js");
+    let paths = format!("{};missing/nope.js", absolute_unused.display());
+    let on = build_prewarm_fixture(&dir, true, Some(&paths)).await;
+    let stats = prewarm::test_stats::take(&dir).expect("prewarm stats");
+    assert_eq!(stats.queued, 1);
+    assert_eq!(stats.ready_hits + stats.in_flight_hits, 0);
+    assert_eq!(stats.unused, 1);
+    assert_eq!(graph_summary(&off), graph_summary(&on));
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn test_asset_graph_prewarm_without_paths_is_off() {
+    let dir = prewarm_test_dir("no_paths");
+    let off = build_prewarm_fixture(&dir, false, None).await;
+    let on = build_prewarm_fixture(&dir, true, None).await;
+    assert!(prewarm::test_stats::take(&dir).is_none());
+    assert_eq!(graph_summary(&off), graph_summary(&on));
+  }
+
+  #[test]
+  fn test_parse_prewarm_paths() {
+    let root = prewarm_test_dir("parse");
+    let absolute = root.join("node_modules/x/dist/x.js");
+    let value = format!(" a.js,b/c.js;\n{}  a.js ,, ", absolute.display());
+    assert_eq!(
+      prewarm::parse_prewarm_paths(&value, &root),
+      vec![
+        "a.js".to_string(),
+        "b/c.js".to_string(),
+        PathBuf::from("node_modules/x/dist/x.js")
+          .to_str()
+          .unwrap()
+          .to_string(),
+      ]
+    );
   }
 
   fn setup_core_modules(fs: &InMemoryFileSystem, core_path: &Path) {
