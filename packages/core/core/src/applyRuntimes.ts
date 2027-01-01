@@ -119,117 +119,138 @@ export default async function applyRuntimes<TResult extends RequestResult>({
 
   let connectionMap = new DefaultMap(() => []);
 
-  for (let bundle of bundles) {
-    for (let runtime of runtimes) {
-      let measurement;
-      try {
-        const namedBundle = NamedBundle.get(bundle, bundleGraph, options);
-        measurement = tracer.createMeasurement(
-          runtime.name,
-          'applyRuntime',
-          namedBundle.displayName,
-        );
-        let applied = await runtime.plugin.apply({
-          bundle: namedBundle,
-          bundleGraph: new BundleGraph<INamedBundle>(
-            bundleGraph,
-            NamedBundle.get.bind(NamedBundle),
-            options,
-          ),
-          config: configs.get(runtime.name)?.result,
-          options: pluginOptions,
-          logger: new PluginLogger({origin: runtime.name}),
-          tracer: new PluginTracer({
-            origin: runtime.name,
-            category: 'applyRuntime',
-          }),
-        });
+  // Runtime plugins only read the graph, so their sync dependency lookups can be
+  // memoised until this loop changes the graph (see RuntimeLookupMemo).
+  let lookupCuts = getFeatureFlag('bundleGraphDependencyLookupCuts');
+  if (lookupCuts) {
+    bundleGraph._runtimeLookupMemo = {
+      referencedBundles: new Map(),
+      syncResolutions: new Map(),
+    };
+  }
 
-        if (applied) {
-          let runtimeAssets = Array.isArray(applied) ? applied : [applied];
-          for (let {
-            code,
-            dependency,
-            filePath,
-            isEntry,
-            env,
-            runtimeAssetRequiringExecutionOnLoad,
-            priority,
-            symbolData,
-          } of runtimeAssets) {
-            let sourceName = path.join(
-              path.dirname(filePath),
-              `runtime-${hashString(code)}.${bundle.type}`,
-            );
+  try {
+    for (let bundle of bundles) {
+      for (let runtime of runtimes) {
+        let measurement;
+        try {
+          const namedBundle = NamedBundle.get(bundle, bundleGraph, options);
+          measurement = tracer.createMeasurement(
+            runtime.name,
+            'applyRuntime',
+            namedBundle.displayName,
+          );
+          let applied = await runtime.plugin.apply({
+            bundle: namedBundle,
+            bundleGraph: new BundleGraph<INamedBundle>(
+              bundleGraph,
+              NamedBundle.get.bind(NamedBundle),
+              options,
+            ),
+            config: configs.get(runtime.name)?.result,
+            options: pluginOptions,
+            logger: new PluginLogger({origin: runtime.name}),
+            tracer: new PluginTracer({
+              origin: runtime.name,
+              category: 'applyRuntime',
+            }),
+          });
 
-            let assetGroup = {
+          if (applied) {
+            let runtimeAssets = Array.isArray(applied) ? applied : [applied];
+            for (let {
               code,
+              dependency,
+              filePath,
+              isEntry,
+              env,
               runtimeAssetRequiringExecutionOnLoad,
-              filePath: toProjectPath(options.projectRoot, sourceName),
-              env: mergeEnvironments(
-                options.projectRoot,
-                fromEnvironmentId(bundle.env),
-                env,
-              ),
-              // Runtime assets should be considered source, as they should be
-              // e.g. compiled to run in the target environment
-              isSource: true,
+              priority,
               symbolData,
-            };
-
-            let connectionBundle = bundle;
-
-            /**
-             * If a runtime asset is marked with a priority of `parallel` this
-             * means we need to create a new bundle for the asset and add it to
-             * all the same bundle groups.
-             */
-            if (priority === 'parallel' && !bundle.needsStableName) {
-              let bundleGroups =
-                bundleGraph.getBundleGroupsContainingBundle(bundle);
-
-              connectionBundle = nullthrows(
-                bundleGraph.createBundle({
-                  type: bundle.type,
-                  needsStableName: false,
-                  env: bundle.env,
-                  target: bundle.target,
-                  uniqueKey: 'runtime-manifest:' + bundle.id,
-                  shouldContentHash: options.shouldContentHash,
-                }),
+            } of runtimeAssets) {
+              let sourceName = path.join(
+                path.dirname(filePath),
+                `runtime-${hashString(code)}.${bundle.type}`,
               );
 
-              for (let bundleGroup of bundleGroups) {
-                bundleGraph.addBundleToBundleGroup(
-                  connectionBundle,
-                  bundleGroup,
+              let assetGroup = {
+                code,
+                runtimeAssetRequiringExecutionOnLoad,
+                filePath: toProjectPath(options.projectRoot, sourceName),
+                env: mergeEnvironments(
+                  options.projectRoot,
+                  fromEnvironmentId(bundle.env),
+                  env,
+                ),
+                // Runtime assets should be considered source, as they should be
+                // e.g. compiled to run in the target environment
+                isSource: true,
+                symbolData,
+              };
+
+              let connectionBundle = bundle;
+
+              /**
+               * If a runtime asset is marked with a priority of `parallel` this
+               * means we need to create a new bundle for the asset and add it to
+               * all the same bundle groups.
+               */
+              if (priority === 'parallel' && !bundle.needsStableName) {
+                if (bundleGraph._runtimeLookupMemo != null) {
+                  bundleGraph._runtimeLookupMemo.referencedBundles.clear();
+                  bundleGraph._runtimeLookupMemo.syncResolutions.clear();
+                }
+
+                let bundleGroups =
+                  bundleGraph.getBundleGroupsContainingBundle(bundle);
+
+                connectionBundle = nullthrows(
+                  bundleGraph.createBundle({
+                    type: bundle.type,
+                    needsStableName: false,
+                    env: bundle.env,
+                    target: bundle.target,
+                    uniqueKey: 'runtime-manifest:' + bundle.id,
+                    shouldContentHash: options.shouldContentHash,
+                  }),
                 );
+
+                for (let bundleGroup of bundleGroups) {
+                  bundleGraph.addBundleToBundleGroup(
+                    connectionBundle,
+                    bundleGroup,
+                  );
+                }
+                bundleGraph.createBundleReference(bundle, connectionBundle);
+
+                // Ensure we name the bundle now as all other bundles have already
+                // been named as this point.
+                nameRuntimeBundle(connectionBundle, bundle);
               }
-              bundleGraph.createBundleReference(bundle, connectionBundle);
 
-              // Ensure we name the bundle now as all other bundles have already
-              // been named as this point.
-              nameRuntimeBundle(connectionBundle, bundle);
+              // @ts-expect-error TS2345
+              connectionMap.get(connectionBundle).push({
+                bundle: connectionBundle,
+                assetGroup,
+                dependency,
+                isEntry,
+              });
             }
-
-            // @ts-expect-error TS2345
-            connectionMap.get(connectionBundle).push({
-              bundle: connectionBundle,
-              assetGroup,
-              dependency,
-              isEntry,
-            });
           }
+        } catch (e: any) {
+          throw new ThrowableDiagnostic({
+            diagnostic: errorToDiagnostic(e, {
+              origin: runtime.name,
+            }),
+          });
+        } finally {
+          measurement && measurement.end();
         }
-      } catch (e: any) {
-        throw new ThrowableDiagnostic({
-          diagnostic: errorToDiagnostic(e, {
-            origin: runtime.name,
-          }),
-        });
-      } finally {
-        measurement && measurement.end();
       }
+    }
+  } finally {
+    if (lookupCuts) {
+      bundleGraph._runtimeLookupMemo = null;
     }
   }
 

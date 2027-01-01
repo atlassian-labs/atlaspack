@@ -3,7 +3,17 @@ import BundleGraph, {bundleGraphEdgeTypes} from '../src/BundleGraph';
 import {ContentGraph} from '@atlaspack/graph';
 import {Hash, hashString} from '@atlaspack/rust';
 import {DEFAULT_FEATURE_FLAGS, setFeatureFlags} from '@atlaspack/feature-flags';
-import {DEFAULT_ENV, DEFAULT_TARGETS} from './test-utils';
+import {DEFAULT_ENV, DEFAULT_OPTIONS, DEFAULT_TARGETS} from './test-utils';
+import PublicBundleGraph from '../src/public/BundleGraph';
+import {
+  Bundle as PublicBundle,
+  bundleToInternalBundle,
+} from '../src/public/Bundle';
+import {getPublicDependency} from '../src/public/Dependency';
+import {bundleGroupToInternalBundleGroup} from '../src/public/BundleGroup';
+import {assetToAssetValue} from '../src/public/Asset';
+import {Priority} from '../src/types';
+import {getBundleGroupId} from '../src/utils';
 import AssetGraph, {nodeFromAssetGroup} from '../src/AssetGraph';
 import {createAsset as _createAsset, AssetOptions} from '../src/assetUtils';
 import {createDependency as _createDependency} from '../src/Dependency';
@@ -162,6 +172,209 @@ describe('BundleGraph', () => {
     });
   });
 });
+
+describe('BundleGraph bundleGraphDependencyLookupCuts', () => {
+  afterEach(() => {
+    setFeatureFlags({...DEFAULT_FEATURE_FLAGS});
+  });
+
+  // Runs the same addAssetToBundle calls on the same graph with the flag off and
+  // on, and compares the raw adjacency list buffers.
+  it('addAssetToBundle adds the same edges in the same order', () => {
+    for (let seed = 1; seed <= 100; seed++) {
+      let results = [false, true].map((bundleGraphDependencyLookupCuts) => {
+        setFeatureFlags({
+          ...DEFAULT_FEATURE_FLAGS,
+          bundleGraphDependencyLookupCuts,
+        });
+        let random = mulberry32(seed);
+        let g = lookupGraph(random, 10 + seed);
+        let bundleGraph = g.build();
+        let assets = g.assets.map((id) => g.graph.getNode(id).value);
+        for (let i = 0; i < assets.length * 3; i++) {
+          let asset = assets[Math.floor(random() * assets.length)];
+          let bundle = g.bundles[Math.floor(random() * g.bundles.length)];
+          bundleGraph.addAssetToBundle(asset, bundle);
+        }
+        let {nodes, edges} = bundleGraph._graph.serialize();
+        return {
+          nodes: Array.from(new Uint32Array(nodes)),
+          edges: Array.from(new Uint32Array(edges)),
+          allEdges: [...bundleGraph._graph.getAllEdges()],
+        };
+      });
+      assert.deepEqual(results[1], results[0], `seed ${seed}`);
+    }
+  });
+
+  // With the memo set, the public lookups must give the stock answers for every
+  // (bundle, dependency) pair, including repeated pairs.
+  it('memoised runtime lookups match the stock lookups', () => {
+    setFeatureFlags({
+      ...DEFAULT_FEATURE_FLAGS,
+      bundleGraphDependencyLookupCuts: true,
+    });
+    for (let seed = 1; seed <= 100; seed++) {
+      let random = mulberry32(seed);
+      let g = lookupGraph(random, 10 + seed);
+      let bundleGraph = g.build();
+      let publicGraph = new PublicBundleGraph(
+        bundleGraph,
+        PublicBundle.get.bind(PublicBundle),
+        DEFAULT_OPTIONS,
+      );
+      let bundles = g.bundles.map((b) =>
+        PublicBundle.get(b, bundleGraph, DEFAULT_OPTIONS),
+      );
+      let dependencies = g.dependencies.map((id) =>
+        getPublicDependency(g.graph.getNode(id).value, DEFAULT_OPTIONS),
+      );
+      let pairs = [];
+      for (let i = 0; i < 2; i++) {
+        for (let bundle of bundles) {
+          for (let dependency of dependencies) {
+            pairs.push([bundle, dependency]);
+          }
+        }
+      }
+      let answer = ([bundle, dependency]: [any, any]) => {
+        let referenced = publicGraph.getReferencedBundle(dependency, bundle);
+        let resolved = publicGraph.resolveAsyncDependency(dependency, bundle);
+        return [
+          referenced == null ? referenced : bundleToInternalBundle(referenced),
+          resolved == null
+            ? resolved
+            : resolved.type === 'bundle_group'
+              ? bundleGroupToInternalBundleGroup(resolved.value)
+              : assetToAssetValue(resolved.value),
+        ];
+      };
+
+      let stock = pairs.map(answer);
+      bundleGraph._runtimeLookupMemo = {
+        referencedBundles: new Map(),
+        syncResolutions: new Map(),
+      };
+      let memoised = pairs.map(answer);
+      let memo = bundleGraph._runtimeLookupMemo;
+      bundleGraph._runtimeLookupMemo = null;
+
+      assert.equal(memoised.length, stock.length);
+      for (let i = 0; i < stock.length; i++) {
+        assert.strictEqual(memoised[i][0], stock[i][0], `seed ${seed} #${i}`);
+        assert.strictEqual(memoised[i][1], stock[i][1], `seed ${seed} #${i}`);
+      }
+      assert(memo.referencedBundles.size > 0);
+      for (let dependency of memo.syncResolutions.keys()) {
+        assert.equal(
+          (dependency as any).priority,
+          'sync',
+          'only sync dependencies are cached',
+        );
+      }
+    }
+  });
+});
+
+// Assets, sync and async dependencies, bundle groups, bundles of two types with
+// references, and internalized async dependencies.
+function lookupGraph(random: () => number, size: number): ContentGraphBuilder {
+  let g = new ContentGraphBuilder();
+  let pick = (list: Array<number>) => list[Math.floor(random() * list.length)];
+  let priorities = [
+    Priority.sync,
+    Priority.sync,
+    Priority.lazy,
+    Priority.parallel,
+  ];
+  let groups: Array<number> = [];
+  for (let i = 0; i < size; i++) {
+    g.asset(`a${i}`, `h${i}`);
+  }
+  for (let i = 0; i < size * 2; i++) {
+    let id = `d${i}`;
+    g.dependencies.push(
+      g.graph.addNodeByContentKey(id, {
+        id,
+        type: 'dependency',
+        value: {id, priority: pick(priorities), specifierType: 0},
+      }),
+    );
+  }
+  for (let i = 0; i < Math.max(2, size / 3); i++) {
+    let value = {
+      id: `b${i}`,
+      type: random() < 0.7 ? 'js' : 'css',
+      entryAssetIds: [g.graph.getNode(pick(g.assets)).id],
+      bundleBehavior: null,
+    };
+    g.bundles.push(value);
+    g.graph.addNodeByContentKey(value.id, {
+      id: value.id,
+      type: 'bundle',
+      value,
+    });
+  }
+  let bundleNodes = g.bundles.map((b) => g.graph.getNodeIdByContentKey(b.id));
+  for (let i = 0; i < Math.max(1, size / 4); i++) {
+    let entryAssetId =
+      random() < 0.7
+        ? pick(g.bundles.map((b) => b.entryAssetIds[0]))
+        : g.graph.getNode(pick(g.assets)).id;
+    let value = {target: {name: 't'}, entryAssetId};
+    let id = getBundleGroupId(value as any);
+    if (!g.graph.hasContentKey(id)) {
+      groups.push(
+        g.graph.addNodeByContentKey(id, {id, type: 'bundle_group', value}),
+      );
+    }
+  }
+  for (let asset of g.assets) {
+    for (let i = 0; i < 3; i++) {
+      g.edge(asset, pick(g.dependencies));
+    }
+  }
+  for (let dependency of g.dependencies) {
+    let r = random();
+    g.edge(dependency, pick(g.assets));
+    if (r < 0.3 && groups.length) {
+      g.edge(dependency, pick(groups));
+    } else if (r < 0.45) {
+      g.edge(dependency, pick(bundleNodes), bundleGraphEdgeTypes.references);
+      if (random() < 0.5) {
+        g.edge(dependency, pick(bundleNodes), bundleGraphEdgeTypes.references);
+      }
+    }
+    // An internalized dependency references at most one asset.
+    if (
+      g.graph.getNode(dependency).value.priority !== Priority.sync &&
+      r >= 0.45 &&
+      random() < 0.3
+    ) {
+      g.edge(
+        pick(bundleNodes),
+        dependency,
+        bundleGraphEdgeTypes.internal_async,
+      );
+      if (random() < 0.5) {
+        g.edge(dependency, pick(g.assets), bundleGraphEdgeTypes.references);
+      }
+    }
+  }
+  for (let group of groups) {
+    for (let i = 0; i < 2; i++) {
+      g.edge(group, pick(bundleNodes), bundleGraphEdgeTypes.bundle);
+    }
+  }
+  for (let i = 0; i < bundleNodes.length; i++) {
+    g.edge(
+      pick(bundleNodes),
+      pick(bundleNodes),
+      bundleGraphEdgeTypes.references,
+    );
+  }
+  return g;
+}
 
 // The content hash as defined by traverseAssets: one streamed part per asset.
 function stockContentHash(bundleGraph: BundleGraph, bundle: any): string {
