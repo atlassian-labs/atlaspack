@@ -46,6 +46,14 @@ export class LmdbWrapper {
     return this.lmdb.getSync(key);
   }
 
+  getSize(key: string): number | null {
+    return this.lmdb.getSizeSync(key);
+  }
+
+  getInto(key: string, target: Buffer): number | null {
+    return this.lmdb.getIntoSync(key, target);
+  }
+
   async put(key: string, value: Buffer | string): Promise<void> {
     const buffer: Buffer =
       typeof value === 'string' ? Buffer.from(value) : value;
@@ -179,6 +187,26 @@ export class LMDBLiteCache implements Cache {
       throw new Error(`Key ${key} not found in cache`);
     }
     return buffer;
+  }
+
+  /**
+   * The size of a blob, or null when the key is missing. Use it to size the
+   * buffer for `getBlobInto`.
+   */
+  getBlobSize(key: string): number | null {
+    return this.store.getSize(key);
+  }
+
+  /**
+   * Reads a blob into the start of `target`, which must be at least the
+   * blob's size, and returns the size. No buffer is allocated.
+   */
+  getBlobInto(key: string, target: Buffer): number {
+    const size = this.store.getInto(key, target);
+    if (size == null) {
+      throw new Error(`Key ${key} not found in cache`);
+    }
+    return size;
   }
 
   async setBlob(key: string, contents: Buffer | string): Promise<void> {

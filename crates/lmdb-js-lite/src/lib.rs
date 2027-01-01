@@ -245,6 +245,38 @@ impl LMDBJsLite {
     Ok(result.into_unknown())
   }
 
+  /// The decompressed size of an entry, or null when the key is missing.
+  #[napi(ts_return_type = "number | null")]
+  pub fn get_size_sync(&self, key: String) -> napi::Result<Option<u32>> {
+    let database_handle = &self.inner;
+    let database = &database_handle.database;
+
+    let txn = self.read_txn()?;
+    let size = database
+      .get_size(txn.deref(), &key)
+      .map_err(|err| napi_error(anyhow!(err)))?;
+    size
+      .map(|size| u32::try_from(size).map_err(|err| napi_error(anyhow!(err))))
+      .transpose()
+  }
+
+  /// Decompresses an entry into the start of `target`, which must be at least
+  /// the entry's size (see `getSizeSync`). Returns the size, or null when the
+  /// key is missing. Unlike `getSync`, this allocates no buffer.
+  #[napi(ts_return_type = "number | null")]
+  pub fn get_into_sync(&self, key: String, mut target: Buffer) -> napi::Result<Option<u32>> {
+    let database_handle = &self.inner;
+    let database = &database_handle.database;
+
+    let txn = self.read_txn()?;
+    let size = database
+      .get_into(txn.deref(), &key, &mut target)
+      .map_err(|err| napi_error(anyhow!(err)))?;
+    size
+      .map(|size| u32::try_from(size).map_err(|err| napi_error(anyhow!(err))))
+      .transpose()
+  }
+
   #[napi]
   pub fn get_many_sync(&self, keys: Vec<String>) -> napi::Result<Vec<Option<Buffer>>> {
     let database_handle = &self.inner;

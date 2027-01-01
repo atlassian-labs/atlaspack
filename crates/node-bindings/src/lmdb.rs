@@ -37,6 +37,20 @@ impl LMDB {
     self.inner.get_sync(env, key)
   }
 
+  /// The decompressed size of an entry, or null when the key is missing.
+  #[napi(ts_return_type = "number | null")]
+  pub fn get_size_sync(&self, key: String) -> napi::Result<Option<u32>> {
+    self.inner.get_size_sync(key)
+  }
+
+  /// Decompresses an entry into the start of `target`, which must be at least
+  /// the entry's size (see `getSizeSync`). Returns the size, or null when the
+  /// key is missing. Unlike `getSync`, this allocates no buffer.
+  #[napi(ts_return_type = "number | null")]
+  pub fn get_into_sync(&self, key: String, target: Buffer) -> napi::Result<Option<u32>> {
+    self.inner.get_into_sync(key, target)
+  }
+
   #[napi]
   pub fn get_many_sync(&self, keys: Vec<String>) -> napi::Result<Vec<Option<Buffer>>> {
     self.inner.get_many_sync(keys)
