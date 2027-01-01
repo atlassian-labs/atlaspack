@@ -117,6 +117,39 @@ export declare function runInlineRequiresOptimizer(
 export declare function runInlineRequiresOptimizerAsync(
   input: InlineRequiresOptimizerInput,
 ): object;
+/**
+ * The module ids that inline-requires must not inline, built once and shared by every
+ * `runInlineRequiresOptimizerWithIgnoreSetAsync` call.
+ */
+export class InlineRequiresIgnoreSet {
+  constructor(moduleIds: Array<string>);
+}
+export interface InlineRequiresOptimizerWithIgnoreSetResult {
+  code: string;
+  /** The map JSON, when it was not built natively. */
+  sourceMap: string | null;
+  sourceMapInstance: SourceMap | null;
+}
+/**
+ * `runInlineRequiresOptimizerAsync` with a prebuilt ignore set. With `sourceMapProjectRoot`,
+ * the source map is built on the rayon pool as `sourceMapInstance`.
+ */
+export declare function runInlineRequiresOptimizerWithIgnoreSetAsync(
+  code: string,
+  sourceMaps: boolean,
+  ignoreSet: InlineRequiresIgnoreSet,
+  sourceMapProjectRoot: string | undefined | null,
+  sourceMapNameIndex: boolean,
+): Promise<InlineRequiresOptimizerWithIgnoreSetResult>;
+/**
+ * Builds a source map from VLQ map JSON on the rayon pool, or resolves to null when the JSON is
+ * not in a shape `addVLQMap(JSON.parse(json))` takes unchanged.
+ */
+export declare function sourceMapFromVlqJsonAsync(
+  projectRoot: string,
+  json: string,
+  nameIndex: boolean,
+): Promise<SourceMap | null>;
 export interface JsFileSystemOptions {
   canonicalize: (...args: any[]) => any;
   read: (...args: any[]) => any;

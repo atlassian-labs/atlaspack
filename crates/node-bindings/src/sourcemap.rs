@@ -355,6 +355,39 @@ impl JsSourceMap {
   }
 }
 
+/// Builds a source map from VLQ map JSON on the rayon pool, as `new SourceMap(projectRoot)`
+/// followed by `addVLQMap(JSON.parse(json))` would on the calling thread. Resolves to `null` when
+/// the JSON is not in a shape that path accepts unchanged, so the caller can take it instead.
+#[napi]
+pub fn source_map_from_vlq_json_async(
+  env: Env,
+  project_root: String,
+  json: String,
+  name_index: bool,
+) -> Result<JsObject> {
+  let (deferred, promise) = env.create_deferred()?;
+
+  rayon::spawn(
+    move || match source_map_from_vlq_json(&project_root, &json, name_index) {
+      Ok(source_map) => deferred.resolve(move |_env| Ok(source_map)),
+      Err(err) => deferred.reject(err),
+    },
+  );
+
+  Ok(promise)
+}
+
+/// See `source_map_from_vlq_json_async`. Runs on the calling thread.
+pub fn source_map_from_vlq_json(
+  project_root: &str,
+  json: &str,
+  name_index: bool,
+) -> Result<Option<JsSourceMap>> {
+  let source_map = SourceMap::from_vlq_json_like_js(Path::new(project_root), json, name_index)
+    .map_err(to_napi_error)?;
+  Ok(source_map.map(|source_map| JsSourceMap { source_map }))
+}
+
 fn mapping_to_js_object(env: &Env, mapping: &Mapping) -> Result<JsObject> {
   let mut mapping_obj = env.create_object()?;
 

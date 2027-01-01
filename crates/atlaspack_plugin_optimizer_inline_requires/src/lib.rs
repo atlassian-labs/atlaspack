@@ -2,6 +2,7 @@ mod inlining_visitor;
 
 use crate::inlining_visitor::IdentifierReplacementVisitor;
 use std::collections::HashSet;
+use std::sync::Arc;
 use swc_core::atoms::Atom;
 use swc_core::atoms::atom;
 use swc_core::common::Mark;
@@ -132,6 +133,8 @@ pub enum IgnorePattern {
   IdentifierSymbol(Atom),
   ModuleId(Atom),
   ModuleIdHashSet(HashSet<Atom>),
+  /// The same as `ModuleIdHashSet`, for a set that is built once and shared between runs.
+  SharedModuleIdHashSet(Arc<HashSet<Atom>>),
 }
 
 impl IgnorePattern {
@@ -140,6 +143,7 @@ impl IgnorePattern {
       IgnorePattern::IdentifierSymbol(value) => ident.sym == *value,
       IgnorePattern::ModuleId(value) => module_id == value,
       IgnorePattern::ModuleIdHashSet(value) => value.contains(module_id),
+      IgnorePattern::SharedModuleIdHashSet(value) => value.contains(module_id),
     }
   }
 }

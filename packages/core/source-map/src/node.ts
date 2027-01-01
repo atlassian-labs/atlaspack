@@ -1,6 +1,9 @@
 import type {VLQMap, GenerateEmptyMapOptions} from './types';
 import SourceMap, {SOURCE_MAP_VERSION} from './SourceMap';
-import {SourceMap as AtlaspackSourceMap} from '@atlaspack/rust';
+import {
+  SourceMap as AtlaspackSourceMap,
+  sourceMapFromVlqJsonAsync,
+} from '@atlaspack/rust';
 import {getFeatureFlag} from '@atlaspack/feature-flags';
 
 // Re-export types for consumers
@@ -78,6 +81,41 @@ export default class NodeSourceMap extends SourceMap {
   }
 
   delete() {}
+
+  /**
+   * Builds a map from VLQ source map JSON off the calling thread. The result is the same as
+   * `new NodeSourceMap(projectRoot).addVLQMap(JSON.parse(json))`. Resolves to null when the
+   * JSON is not in a shape that native code takes unchanged; the caller then uses that path.
+   */
+  static async fromVLQJSONAsync(
+    projectRoot: string,
+    json: string,
+  ): Promise<NodeSourceMap | null> {
+    let instance = await sourceMapFromVlqJsonAsync(
+      projectRoot,
+      json,
+      getFeatureFlag('sourceMapNameIndex'),
+    );
+    return instance == null
+      ? null
+      : NodeSourceMap.fromNativeInstance(projectRoot, instance);
+  }
+
+  /**
+   * Wraps a native source map that was built for `projectRoot`, for example by
+   * `runInlineRequiresOptimizerWithIgnoreSetAsync`.
+   */
+  static fromNativeInstance(
+    projectRoot: string,
+    instance: AtlaspackSourceMap,
+  ): NodeSourceMap {
+    if (!(instance instanceof AtlaspackSourceMap)) {
+      throw new Error('Expected a native source map instance');
+    }
+    let map = new NodeSourceMap(projectRoot);
+    map.sourceMapInstance = instance;
+    return map;
+  }
 
   static generateEmptyMap({
     projectRoot,
