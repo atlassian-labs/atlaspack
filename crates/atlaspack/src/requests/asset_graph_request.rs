@@ -1232,7 +1232,7 @@ mod tests {
         core_path,
         entries: vec![temporary_dir.join("entry.js").to_str().unwrap().to_string()],
         env,
-        feature_flags: FeatureFlags::with_bool_flag(prewarm::PREWARM_FEATURE_FLAG, prewarm_enabled),
+        feature_flags: FeatureFlags::with_bool_flag("assetGraphPrewarm", prewarm_enabled),
         ..AtlaspackOptions::default()
       },
       project_root: temporary_dir.to_path_buf(),

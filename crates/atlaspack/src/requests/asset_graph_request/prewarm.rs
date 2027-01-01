@@ -27,7 +27,6 @@ use super::super::RequestResult;
 use super::super::asset_request::AssetRequest;
 use super::super::path_request::{PathRequest, PathRequestOutput};
 
-pub(crate) const PREWARM_FEATURE_FLAG: &str = "assetGraphPrewarm";
 type ChannelRequestResult = anyhow::Result<(Arc<RequestResult>, RequestId, bool)>;
 
 pub(crate) const PREWARM_PATHS_ENV: &str = "ATLASPACK_ASSET_GRAPH_PREWARM_PATHS";
@@ -117,7 +116,7 @@ pub(crate) struct Prewarm {
 impl Prewarm {
   /// Returns `None` unless the feature flag is on and at least one path is configured.
   pub(crate) fn from_options(options: &AtlaspackOptions, project_root: &Path) -> Option<Self> {
-    if !options.feature_flags.bool_enabled(PREWARM_FEATURE_FLAG) {
+    if !options.feature_flags.bool_enabled("assetGraphPrewarm") {
       return None;
     }
     let paths = parse_prewarm_paths(options.env.get(PREWARM_PATHS_ENV)?, project_root);
