@@ -12,6 +12,9 @@
       "path": "../diagnostic/tsconfig.json"
     },
     {
+      "path": "../feature-flags/tsconfig.json"
+    },
+    {
       "path": "../logger/tsconfig.json"
     },
     {
